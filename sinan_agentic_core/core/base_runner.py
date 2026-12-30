@@ -40,7 +40,7 @@ from ..registry.guardrail_registry import (
 from ..registry.hosted_tools import resolve_hosted_tools
 from ..registry.sub_agent_tools import resolve_agent_tools, sub_agent_tool_kwargs
 from ..session import AgentSession, ConversationHistory
-from ..utils.turn_budget_context import set_turn_budget
+from ..utils.turn_budget_context import set_turn_budget, turn_budget_scope
 from .capabilities import Capability
 from .code_interpreter import request_code_interpreter_outputs
 from .live_input import PartialOutput, settle_live_input
@@ -369,77 +369,78 @@ class BaseAgentRunner:
         self.last_usage = None
         self.last_reasoning = []
         self.last_failure_stage = None
-        if input_queue is not None and not streaming:
-            raise ValueError("'input_queue' requires streaming=True")
-        agent_def = self._get_agent_definition(agent_name)
+        with turn_budget_scope(context):
+            if input_queue is not None and not streaming:
+                raise ValueError("'input_queue' requires streaming=True")
+            agent_def = self._get_agent_definition(agent_name)
 
-        # A boolean is a declaration, not a capability — translate it the way the
-        # YAML paths do rather than constructing one here.
-        if isinstance(error_recovery, bool):
-            error_recovery = build_tool_error_recovery(error_recovery, self.tool_registry)
+            # A boolean is a declaration, not a capability — translate it the way the
+            # YAML paths do rather than constructing one here.
+            if isinstance(error_recovery, bool):
+                error_recovery = build_tool_error_recovery(error_recovery, self.tool_registry)
 
-        capabilities = self._build_run_capabilities(
-            agent_def=agent_def,
-            turn_budget=turn_budget,
-            error_recovery=error_recovery,
-            on_event=on_event,
-        )
-
-        # Determine SDK max_turns: hardest TurnBudget ceiling wins, else max_turns kwarg.
-        sdk_max_turns = max_turns
-        for cap in capabilities:
-            if isinstance(cap, TurnBudget):
-                sdk_max_turns = cap.absolute_max
-                # Wire the budget so InstructionBuilder.turn_budget_section
-                # and the request_extension tool can locate it.
-                set_turn_budget(context, cap)
-                break
-
-        if streaming:
-            return await self._execute_streamed(
-                agent_name,
-                context,
-                session,
-                on_event,
-                sdk_max_turns,
-                input_text,
-                capabilities=capabilities,
-                model_override=model_override,
-                model_settings_override=model_settings_override,
-                prompt_cache_key=prompt_cache_key,
-                effort=effort,
-                verbosity=verbosity,
-                input_queue=input_queue,
+            capabilities = self._build_run_capabilities(
+                agent_def=agent_def,
+                turn_budget=turn_budget,
+                error_recovery=error_recovery,
+                on_event=on_event,
             )
-        elif fallback_on_overflow:
-            return await self._execute_with_fallback(
-                agent_name,
-                context,
-                session,
-                sdk_max_turns,
-                input_text,
-                fallback_prompt_builder,
-                capabilities=capabilities,
-                model_override=model_override,
-                model_settings_override=model_settings_override,
-                prompt_cache_key=prompt_cache_key,
-                effort=effort,
-                verbosity=verbosity,
-            )
-        else:
-            return await self._execute_basic(
-                agent_name,
-                context,
-                session,
-                sdk_max_turns,
-                input_text,
-                capabilities=capabilities,
-                model_override=model_override,
-                model_settings_override=model_settings_override,
-                prompt_cache_key=prompt_cache_key,
-                effort=effort,
-                verbosity=verbosity,
-            )
+
+            # Determine SDK max_turns: hardest TurnBudget ceiling wins, else max_turns kwarg.
+            sdk_max_turns = max_turns
+            for cap in capabilities:
+                if isinstance(cap, TurnBudget):
+                    sdk_max_turns = cap.absolute_max
+                    # Wire the budget so InstructionBuilder.turn_budget_section
+                    # and the request_extension tool can locate it.
+                    set_turn_budget(context, cap)
+                    break
+
+            if streaming:
+                return await self._execute_streamed(
+                    agent_name,
+                    context,
+                    session,
+                    on_event,
+                    sdk_max_turns,
+                    input_text,
+                    capabilities=capabilities,
+                    model_override=model_override,
+                    model_settings_override=model_settings_override,
+                    prompt_cache_key=prompt_cache_key,
+                    effort=effort,
+                    verbosity=verbosity,
+                    input_queue=input_queue,
+                )
+            elif fallback_on_overflow:
+                return await self._execute_with_fallback(
+                    agent_name,
+                    context,
+                    session,
+                    sdk_max_turns,
+                    input_text,
+                    fallback_prompt_builder,
+                    capabilities=capabilities,
+                    model_override=model_override,
+                    model_settings_override=model_settings_override,
+                    prompt_cache_key=prompt_cache_key,
+                    effort=effort,
+                    verbosity=verbosity,
+                )
+            else:
+                return await self._execute_basic(
+                    agent_name,
+                    context,
+                    session,
+                    sdk_max_turns,
+                    input_text,
+                    capabilities=capabilities,
+                    model_override=model_override,
+                    model_settings_override=model_settings_override,
+                    prompt_cache_key=prompt_cache_key,
+                    effort=effort,
+                    verbosity=verbosity,
+                )
 
     async def _execute_basic(
         self,
@@ -944,37 +945,38 @@ class BaseAgentRunner:
         self.last_usage = None
         self.last_reasoning = []
         self.last_failure_stage = None
-        agent_def = self._get_agent_definition(agent_name)
-        agent = await self.create_agent(
-            agent_name=agent_name,
-            context=context,
-        )
+        with turn_budget_scope(context):
+            agent_def = self._get_agent_definition(agent_name)
+            agent = await self.create_agent(
+                agent_name=agent_name,
+                context=context,
+            )
 
-        logger.info(f"Running agent: {agent_name}")
+            logger.info(f"Running agent: {agent_name}")
 
-        run_kwargs: dict[str, Any] = {
-            "starting_agent": agent,
-            "input": input_message,
-            "session": session,
-            "context": context,
-        }
+            run_kwargs: dict[str, Any] = {
+                "starting_agent": agent,
+                "input": input_message,
+                "session": session,
+                "context": context,
+            }
 
-        run_config = self._build_run_config(agent_def)
-        if run_config is not None:
-            run_kwargs["run_config"] = run_config
+            run_config = self._build_run_config(agent_def)
+            if run_config is not None:
+                run_kwargs["run_config"] = run_config
 
-        error_handlers = self._build_error_handlers(agent_def)
-        if error_handlers is not None:
-            run_kwargs["error_handlers"] = error_handlers
+            error_handlers = self._build_error_handlers(agent_def)
+            if error_handlers is not None:
+                run_kwargs["error_handlers"] = error_handlers
 
-        result = await Runner.run(**run_kwargs)
+            result = await Runner.run(**run_kwargs)
 
-        logger.info(f"Agent '{agent_name}' completed successfully")
+            logger.info(f"Agent '{agent_name}' completed successfully")
 
-        return {
-            "output": result.final_output if hasattr(result, "final_output") else result,
-            "usage": aggregate_usage(result),
-        }
+            return {
+                "output": result.final_output if hasattr(result, "final_output") else result,
+                "usage": aggregate_usage(result),
+            }
 
     # ------------------------------------------------------------------ #
     # Private helpers — agent construction

@@ -19,6 +19,7 @@ from sinan_agentic_core.core.turn_budget import (
     build_turn_budget,
 )
 from sinan_agentic_core.utils import get_turn_budget, set_turn_budget
+from sinan_agentic_core.utils.turn_budget_context import turn_budget_scope
 from tests.conftest import drive_model_input_filter
 
 # ------------------------------------------------------------------ #
@@ -287,6 +288,21 @@ class TestTurnBudgetContextAccessor:
 
         assert context.turn_budget is budget
         assert not hasattr(context, "_turn_budget")
+
+    def test_a_run_nested_through_another_context_leaves_the_outer_budget(self):
+        context = SimpleNamespace()
+        budget = TurnBudget()
+
+        with turn_budget_scope(context):
+            set_turn_budget(context, budget)
+            with turn_budget_scope(SimpleNamespace()):
+                assert get_turn_budget(context) is budget
+                with turn_budget_scope(context):
+                    assert get_turn_budget(context) is None
+                    set_turn_budget(context, TurnBudget())
+            assert get_turn_budget(context) is budget
+
+        assert get_turn_budget(context) is budget
 
 
 # ------------------------------------------------------------------ #

@@ -13,6 +13,7 @@ the advertised tools and the assembled input are read back from what the SDK
 actually sent, not from a captured kwarg.
 """
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -31,15 +32,24 @@ from sinan_agentic_core.core.model_retry import ModelRetryConfig
 from sinan_agentic_core.core.tool_error_recovery import ToolErrorRecovery
 from sinan_agentic_core.core.turn_budget import TurnBudget
 from sinan_agentic_core.core.usage import completion_usage_record
+from sinan_agentic_core.instructions import InstructionBuilder
 from sinan_agentic_core.registry.agent_registry import AgentDefinition, AgentRegistry
 from sinan_agentic_core.registry.guardrail_registry import GuardrailRegistry
 from sinan_agentic_core.registry.tool_registry import ToolDefinition, ToolRegistry
 from sinan_agentic_core.session.agent_session import AgentSession
+from sinan_agentic_core.utils import get_turn_budget, set_turn_budget
 from tests.conftest import make_completion_usage, scripted_run
 
 WEATHER_CALL_ID = "call-weather"
 FAILING_CALL_ID = "call-failing"
 TOOL_FAILURE = json.dumps({"error": "upstream is down"})
+PERSONA = "You answer questions."
+
+EXECUTE_MODES = [
+    pytest.param({}, id="basic"),
+    pytest.param({"fallback_on_overflow": True}, id="fallback"),
+    pytest.param({"streaming": True}, id="streaming"),
+]
 
 
 def _steering_text(call) -> str:
@@ -80,6 +90,13 @@ async def _rescued_run(runner, context, session):
             max_turns=1,
             input_text="weather?",
         )
+
+
+class BudgetAwareBuilder(InstructionBuilder):
+    """Instructions whose default sections include the budget the context carries."""
+
+    def persona(self) -> str:
+        return PERSONA
 
 
 class Extraction(BaseModel):
@@ -583,14 +600,7 @@ class TestARunStartsWithNoRecordOfTheLastOne:
         assert runner.last_usage is None
         assert runner.last_reasoning == []
 
-    @pytest.mark.parametrize(
-        "mode",
-        [
-            pytest.param({}, id="basic"),
-            pytest.param({"fallback_on_overflow": True}, id="fallback"),
-            pytest.param({"streaming": True}, id="streaming"),
-        ],
-    )
+    @pytest.mark.parametrize("mode", EXECUTE_MODES)
     async def test_a_failed_run_leaves_no_records(self, used_runner, context, session, mode):
         with scripted_run(used_runner, TimeoutError("model timed out")):
             with pytest.raises(TimeoutError):
@@ -642,3 +652,176 @@ class TestARunStartsWithNoRecordOfTheLastOne:
 
         assert kept == self.EARLIER_REASONING
         assert used_runner.last_reasoning is not kept
+
+
+# ------------------------------------------------------------------ #
+# The turn budget on a context several runs share
+# ------------------------------------------------------------------ #
+
+
+class TestARunShowsNoBudgetButItsOwn:
+    """An application reuses one context for several runs, in sequence or nested.
+
+    A budget another run spent would tell this run's agent to cut its answer
+    short because of turns it never used.
+    """
+
+    @pytest.fixture
+    def runner(self, runner):
+        runner.agent_registry.register(
+            AgentDefinition(
+                name="aware_assistant",
+                description="reads the budget from the context",
+                instructions=BudgetAwareBuilder.callable(),
+            )
+        )
+        return runner
+
+    @pytest.fixture
+    async def used_context(self, runner, context, session):
+        """A context an earlier run left its spent budget on."""
+        budget = TurnBudget(default_turns=1, max_extensions=0)
+        with scripted_run(runner, [assistant_message("Answered.")]):
+            await runner.execute(
+                "aware_assistant", context, session, input_text="hi", turn_budget=budget
+            )
+        assert get_turn_budget(context) is budget
+        assert budget.is_exhausted
+        return context
+
+    @staticmethod
+    def _give_tool(runner, body):
+        """Have the assistant's first tool run *body* in the middle of its run."""
+
+        @function_tool
+        async def delegate() -> str:
+            """Hand part of the work over."""
+            await body()
+            return "delegated"
+
+        runner.tool_map["weather"] = delegate
+
+    @staticmethod
+    async def _nested_instructions(outer, context, **kwargs):
+        """Run the budget-aware agent as a tool would, and return what it was told."""
+        inner = BaseAgentRunner()
+        inner.agent_registry = outer.agent_registry
+        with scripted_run(inner, [assistant_message("Inner answer.")]) as model:
+            await inner.execute(
+                "aware_assistant", context, AgentSession("inner"), input_text="part", **kwargs
+            )
+        return model.calls[0].system_instructions
+
+    @pytest.mark.parametrize("mode", EXECUTE_MODES)
+    async def test_execute_shows_no_earlier_budget(self, runner, used_context, session, mode):
+        with scripted_run(runner, [assistant_message("Answered.")]) as model:
+            await runner.execute(
+                "aware_assistant", used_context, session, input_text="again", **mode
+            )
+
+        assert model.calls[0].system_instructions == PERSONA
+        assert get_turn_budget(used_context) is None
+
+    async def test_run_agent_shows_no_earlier_budget(self, runner, used_context, session):
+        with scripted_run(runner, [assistant_message("Answered.")]) as model:
+            await runner.run_agent("aware_assistant", session, used_context, "again")
+
+        assert model.calls[0].system_instructions == PERSONA
+        assert get_turn_budget(used_context) is None
+
+    async def test_execute_of_an_unknown_agent_clears_the_earlier_budget(
+        self, runner, used_context, session
+    ):
+        with pytest.raises(ValueError, match="not found in registry"):
+            await runner.execute("missing", used_context, session)
+
+        assert get_turn_budget(used_context) is None
+
+    async def test_run_agent_of_an_unknown_agent_clears_the_earlier_budget(
+        self, runner, used_context, session
+    ):
+        with pytest.raises(ValueError, match="not found in registry"):
+            await runner.run_agent("missing", session, used_context)
+
+        assert get_turn_budget(used_context) is None
+
+    @pytest.mark.parametrize("bare_context", [None, {}], ids=["none", "dict"])
+    async def test_a_context_that_accepts_no_attribute_still_runs(
+        self, runner, session, bare_context
+    ):
+        with scripted_run(runner, [assistant_message("One.")], [assistant_message("Two.")]):
+            await runner.execute("aware_assistant", bare_context, session, input_text="hi")
+            await runner.run_agent("aware_assistant", session, bare_context, "hi")
+
+    async def test_overlapping_nested_runs_leave_the_outer_budget_alone(
+        self, runner, context, session
+    ):
+        """The outer agent can still extend its own budget once they have ended."""
+        budget = TurnBudget(default_turns=5)
+        nested_budget = TurnBudget(default_turns=7)
+        told: list[str] = []
+        after: list[TurnBudget | None] = []
+
+        async def delegate():
+            told.extend(
+                await asyncio.gather(
+                    self._nested_instructions(runner, context),
+                    self._nested_instructions(runner, context, turn_budget=nested_budget),
+                )
+            )
+            after.append(get_turn_budget(context))
+
+        self._give_tool(runner, delegate)
+        with scripted_run(
+            runner,
+            [function_call("delegate", {}, call_id="call-delegate")],
+            [function_call("request_extension", {"reason": "more"}, call_id="call-extend")],
+            [assistant_message("Done.")],
+        ):
+            await runner.execute("assistant", context, session, input_text="go", turn_budget=budget)
+
+        assert told[0] == PERSONA
+        assert "7 turns" in told[1]
+        assert after[0] is budget
+        assert (budget.extensions_used, nested_budget.extensions_used) == (1, 0)
+        assert get_turn_budget(context) is budget
+
+    async def test_a_nested_budget_does_not_reach_an_outer_run_without_one(
+        self, runner, context, session
+    ):
+        after: list[TurnBudget | None] = []
+
+        async def delegate():
+            await self._nested_instructions(runner, context, turn_budget=TurnBudget())
+            after.append(get_turn_budget(context))
+
+        self._give_tool(runner, delegate)
+        with scripted_run(
+            runner,
+            [function_call("delegate", {}, call_id="call-delegate")],
+            [assistant_message("Done.")],
+        ):
+            await runner.run_agent("assistant", session, context, "go")
+
+        assert after == [None]
+        assert get_turn_budget(context) is None
+
+    async def test_a_budget_set_during_a_run_replaces_that_runs_own(self, runner, context, session):
+        replacement = TurnBudget(default_turns=4)
+
+        async def delegate():
+            set_turn_budget(context, replacement)
+
+        self._give_tool(runner, delegate)
+        with scripted_run(
+            runner,
+            [function_call("delegate", {}, call_id="call-delegate")],
+            [function_call("request_extension", {"reason": "more"}, call_id="call-extend")],
+            [assistant_message("Done.")],
+        ):
+            await runner.execute(
+                "assistant", context, session, input_text="go", turn_budget=TurnBudget()
+            )
+
+        assert replacement.extensions_used == 1
+        assert get_turn_budget(context) is replacement
