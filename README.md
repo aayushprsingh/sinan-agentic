@@ -45,12 +45,13 @@ export OPENAI_API_KEY="your-key"
 ### 1. Register a tool and an agent
 
 ```python
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
 from sinan_agentic_core import register_tool, AgentDefinition, register_agent
 
+# The SDK recognizes the run context by its type, so the model is only asked for the city
 @register_tool(name="get_weather")
 @function_tool
-async def get_weather(ctx, city: str) -> dict:
+async def get_weather(ctx: RunContextWrapper, city: str) -> dict:
     return {"temperature": 72, "conditions": "sunny"}
 
 register_agent(AgentDefinition(
