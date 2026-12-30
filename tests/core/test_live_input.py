@@ -17,7 +17,7 @@ A run without a queue ends with its reader as well, and that is pinned here besi
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -44,7 +44,7 @@ from sinan_agentic_core.core.live_input import PartialOutput
 from sinan_agentic_core.registry.agent_registry import AgentDefinition, AgentRegistry
 from sinan_agentic_core.registry.guardrail_registry import GuardrailRegistry
 from sinan_agentic_core.registry.tool_registry import ToolRegistry
-from sinan_agentic_core.services.chat import chat_streamed
+from sinan_agentic_core.services.chat import chat_streamed, chat_with_hooks
 from sinan_agentic_core.session.agent_session import AgentSession
 
 AGENT_NAME = "assistant"
@@ -117,6 +117,15 @@ def _unfinished(*events: Any) -> ModelStep:
         await asyncio.Event().wait()
 
     return ModelStep.stream(stream)
+
+
+def _never_answers() -> ModelStep:
+    """A model call that hangs until it is cancelled."""
+
+    async def respond(_: Any) -> Any:
+        await asyncio.Event().wait()
+
+    return ModelStep.respond(respond)
 
 
 def _agent(*steps: Any, **kwargs: Any) -> Agent:
@@ -649,23 +658,35 @@ class TestAReaderThatStopsEarly:
         assert len(taken) + len(queue.take_pending_input()) == 1
 
 
-async def _close_chat(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
-    stream = chat_streamed(QUESTION, agent=agent, session=session)
-    async for event in stream:
-        if event["event"] == "tool_call":
-            await tool_started.wait()
-            break
-    await stream.aclose()
+def _close(chat: Callable[..., AsyncGenerator[Event, None]], tool_event: str) -> Any:
+    """Close the stream of *chat* during the tool call *tool_event* announces."""
+
+    async def leave(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
+        stream = chat(QUESTION, agent=agent, session=session)
+        async for event in stream:
+            if event["event"] == tool_event:
+                await tool_started.wait()
+                break
+        await stream.aclose()
+
+    return leave
 
 
-async def _cancel_chat(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
-    async def read() -> None:
-        async for _ in chat_streamed(QUESTION, agent=agent, session=session):
-            pass
+async def _read(stream: AsyncGenerator[Event, None]) -> None:
+    async for _ in stream:
+        pass
 
-    task = asyncio.create_task(read())
-    await tool_started.wait()
-    await _cancel_until_done(task)
+
+def _cancel(chat: Callable[..., AsyncGenerator[Event, None]]) -> Any:
+    """Cancel the task reading *chat* during a tool call."""
+
+    async def leave(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
+        task = asyncio.create_task(_read(chat(QUESTION, agent=agent, session=session)))
+        await tool_started.wait()
+        await _cancel_until_done(task)
+        assert task.cancelled()
+
+    return leave
 
 
 async def _raise_on_event(agent: Agent, session: AgentSession, _: asyncio.Event) -> None:
@@ -690,8 +711,10 @@ async def _cancel_runner(agent: Agent, session: AgentSession, tool_started: asyn
 @pytest.mark.parametrize(
     ("leave", "tool_outcome"),
     [
-        pytest.param(_close_chat, ["cancelled"], id="chat_closed"),
-        pytest.param(_cancel_chat, ["cancelled"], id="chat_cancelled"),
+        pytest.param(_close(chat_streamed, "tool_call"), ["cancelled"], id="chat_closed"),
+        pytest.param(_cancel(chat_streamed), ["cancelled"], id="chat_cancelled"),
+        pytest.param(_close(chat_with_hooks, "tool_start"), ["cancelled"], id="hooks_closed"),
+        pytest.param(_cancel(chat_with_hooks), ["cancelled"], id="hooks_cancelled"),
         pytest.param(_raise_on_event, [], id="on_event_raises"),
         pytest.param(_cancel_runner, ["cancelled"], id="runner_cancelled"),
     ],
@@ -725,6 +748,36 @@ async def test_a_run_without_a_queue_ends_with_its_reader_too(session, leave, to
         await asyncio.sleep(0)
     assert outcome == tool_outcome
     assert len(agent.model.calls) == 1
+    assert await session.get_items() == [_user(QUESTION)]
+
+
+@pytest.mark.parametrize("steps", range(12))
+async def test_one_cancellation_ends_a_chat_with_hooks_as_an_event_arrives(session, steps):
+    """The tool returns, and the cancellation lands *steps* turns of the loop later."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    @function_tool
+    async def lookup() -> str:
+        started.set()
+        await release.wait()
+        return "sunny"
+
+    agent = _agent(
+        [function_call("lookup", {}, call_id="call-1")], _never_answers(), tools=[lookup]
+    )
+    task = asyncio.create_task(_read(chat_with_hooks(QUESTION, agent=agent, session=session)))
+    await started.wait()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    for _ in range(steps):
+        await asyncio.sleep(0)
+
+    task.cancel()
+    await asyncio.wait((task,), timeout=1)
+
+    assert task.cancelled()
+    assert asyncio.all_tasks() == {asyncio.current_task()}
     assert await session.get_items() == [_user(QUESTION)]
 
 
