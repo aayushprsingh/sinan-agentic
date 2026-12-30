@@ -45,7 +45,12 @@ SDK_DISTRIBUTION = "openai-agents"
 # same format on every path. Below this floor the field does not exist, so
 # building the run config raises and every such agent fails outright.
 #
-# It subsumes the 0.21.1 floor, which added ``ModelSettings.timeout`` (#4428),
+# It subsumes the 0.28.0 release, which added ``RunResultStreaming.failure_stage``
+# (#6727): ``core/run_errors.py`` reads it off every streamed run that fails.
+# Below it the read raises inside the error handler, so ``chat_streamed()`` would
+# raise instead of reporting the failure.
+#
+# It also subsumes the 0.21.1 floor, which added ``ModelSettings.timeout`` (#4428),
 # the per-attempt bound the declarative ``model_timeout:`` key translates into.
 # Its absence is a hard failure too: ``apply_declared_model_settings`` raises
 # while building the agent.

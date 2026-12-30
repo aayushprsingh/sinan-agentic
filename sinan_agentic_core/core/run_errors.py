@@ -21,6 +21,14 @@ exception is; every branch that reacts to a failed run keys off the result.
 :func:`run_error_payload` carries that decision out to callers who receive a
 result dict rather than the exception itself.
 
+The exception says what went wrong, not where. A model call and an input guardrail
+running beside it can both raise a ``TimeoutError``, and a guardrail that calls a
+model of its own raises the very classes the agent's model does. For a streamed run
+the SDK records which one raised, and :func:`streamed_failure_stage` reads that off
+the result as a :class:`RunFailureStage`. It is reported beside the kind rather than
+folded into it: ``Runner.run()`` hands back no result when it raises, so a kind that
+depended on the stage would name the same failure differently per entry point.
+
 A guardrail tripwire needs more than its kind. The SDK renders it as
 ``Guardrail {guardrail.__class__.__name__} triggered tripwire`` — the *class*
 name, identical for every input guardrail an agent declares — so the message
@@ -47,6 +55,7 @@ from agents import (
     ModelTimeoutError,
     OutputGuardrailResult,
     OutputGuardrailTripwireTriggered,
+    RunResultStreaming,
 )
 from openai import APIStatusError
 
@@ -102,6 +111,23 @@ class RunErrorKind(str, Enum):
     INPUT_GUARDRAIL_TRIPWIRE = "input_guardrail_tripwire"
     OUTPUT_GUARDRAIL_TRIPWIRE = "output_guardrail_tripwire"
     UNKNOWN = "unknown"
+
+
+class RunFailureStage(str, Enum):
+    """Which part of a streamed run raised the error that ended it.
+
+    - ``MODEL`` -> a model call that failed: a timeout, a provider error, a
+      Responses turn that ended ``failed`` or ``incomplete``. A call that
+      returned an answer the run could not use — a refusal, malformed structured
+      output — did not fail here, so it has no stage; its kind names it.
+    - ``INPUT_GUARDRAIL`` -> an input guardrail, whether it rejected the request
+      or failed while checking it.
+    - ``OUTPUT_GUARDRAIL`` -> an output guardrail, on the same terms.
+    """
+
+    MODEL = "model"
+    INPUT_GUARDRAIL = "input_guardrail"
+    OUTPUT_GUARDRAIL = "output_guardrail"
 
 
 # The two failures a condensed second call can rescue: the loop ran out of room,
@@ -162,6 +188,24 @@ def classify_run_error(error: BaseException) -> RunErrorKind:
     return RunErrorKind.UNKNOWN
 
 
+def streamed_failure_stage(result: RunResultStreaming | None) -> RunFailureStage | None:
+    """Read which part of a streamed run raised out of ``stream_events()``.
+
+    Args:
+        result: The streamed run's result, or ``None`` when the failure came
+            before the run started.
+
+    Returns:
+        The matching :class:`RunFailureStage`, or ``None`` when the source is not
+        one of them: a tool, a hook, the session, the turn ceiling, an answer
+        the run could not use, or code outside the stream. A value this enum does not know reads as ``None``
+        too, so reporting a failure never raises one of its own.
+    """
+    if result is None:
+        return None
+    return next((stage for stage in RunFailureStage if stage.value == result.failure_stage), None)
+
+
 def _guardrail_tripwire_details(error: BaseException) -> dict[str, Any] | None:
     """Describe which guardrail stopped the run, and what else had finished.
 
@@ -197,7 +241,9 @@ def _guardrail_tripwire_details(error: BaseException) -> dict[str, Any] | None:
     }
 
 
-def run_error_payload(error: BaseException) -> dict[str, Any]:
+def run_error_payload(
+    error: BaseException, failure_stage: RunFailureStage | None = None
+) -> dict[str, Any]:
     """Describe a failed run for a caller that gets a result dict, not an exception.
 
     An orchestration or chat call catches the failure and returns it, so the
@@ -207,19 +253,26 @@ def run_error_payload(error: BaseException) -> dict[str, Any]:
 
     Args:
         error: The exception the run raised.
+        failure_stage: Which part of a streamed run raised it, as
+            :func:`streamed_failure_stage` reads it. ``None`` for a run that was
+            not streamed, or whose source is not known.
 
     Returns:
         ``{"error": <rendered message>, "error_kind": <RunErrorKind value>}``,
-        plus a ``"guardrail"`` entry naming the guardrail that stopped the
-        run and listing every result that completed, when a tripwire is what
-        stopped it. The kind is the enum's plain string value and every
-        guardrail field is a string or a bool, so the payload stays
-        JSON-serializable across an API boundary.
+        plus a ``"failure_stage"`` entry holding the ``RunFailureStage`` value
+        when the stage is known, and a ``"guardrail"`` entry naming the guardrail
+        that stopped the run and listing every result that completed, when a
+        tripwire is what stopped it. The kind and the stage are the enums' plain
+        string values and every guardrail field is a string or a bool, so the
+        payload stays JSON-serializable across an API boundary.
     """
     payload: dict[str, Any] = {
         "error": str(error),
         "error_kind": classify_run_error(error).value,
     }
+
+    if failure_stage is not None:
+        payload["failure_stage"] = failure_stage.value
 
     details = _guardrail_tripwire_details(error)
     if details is not None:
