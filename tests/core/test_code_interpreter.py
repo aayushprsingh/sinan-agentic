@@ -27,6 +27,7 @@ from sinan_agentic_core.registry.agent_registry import AgentDefinition, AgentReg
 from sinan_agentic_core.registry.guardrail_registry import GuardrailRegistry
 from sinan_agentic_core.registry.tool_registry import ToolRegistry
 from sinan_agentic_core.session.agent_session import AgentSession
+from tests.conftest import make_agent_double
 
 AGENT_NAME = "analyst"
 CALL_ID = "ci_1"
@@ -221,7 +222,7 @@ async def _chat_events(item: ToolCallItem) -> list[dict[str, Any]]:
     """Events ``chat_streamed`` yields for one tool call."""
     chat_mod = _chat_module()
     with (
-        patch.object(chat_mod, "create_agent_from_registry", return_value=Mock(tools=[])),
+        patch.object(chat_mod, "create_agent_from_registry", return_value=make_agent_double()),
         patch.object(chat_mod, "Runner") as sdk_runner,
     ):
         sdk_runner.run_streamed = Mock(return_value=_streamed_result(item))
