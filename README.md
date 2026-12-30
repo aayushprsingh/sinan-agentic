@@ -283,6 +283,8 @@ async for event in chat_streamed("Hello", "my_agent", session):
         print(f"Tokens used: {event['data']['usage']['total_tokens']}")
 ```
 
+`runner.last_usage` is emptied when a run starts, so it never describes an earlier one. It is `None` after a failed run, whatever that run had already spent, after a rescue whose provider reported no usage, and after `run_agent()`, which only returns its record. An error raised once the record is written leaves this run's own usage there: a rescue answer that does not match the output type, or an `on_event` callback that fails on the `answer` event.
+
 `cached_tokens` is the count the provider served from its prompt cache, summed over the run's calls. A zero therefore means the cache was genuinely cold, not that the number went uncounted — which is what makes it usable as evidence when tuning a prompt for cache hits.
 
 `cache_write_tokens` is the count the provider wrote to that cache, summed the same way. Writes kept for 30 minutes and writes kept for 12 hours are billed at different rates, so `cache_write_tokens_details` splits the total between the two. It is `None` when the provider reported no split, or reported one for only some of the run's writes; the overflow rescue call never carries one. Check for `None` before pricing a run from the split: the total is still reported.
