@@ -1,4 +1,4 @@
-"""Shared helpers for the tests of the ``examples/`` scripts and the README's examples.
+"""Shared helpers for the tests of the published examples: ``examples/``, README and docstrings.
 
 Every example registers its agents and tools when it is executed and runs them
 through ``Runner``. Which registry globals isolate an example, and how its run

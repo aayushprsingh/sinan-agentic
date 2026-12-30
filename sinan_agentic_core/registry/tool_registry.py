@@ -137,7 +137,13 @@ def register_tool(
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorator to register a tool function.
 
+    The SDK recognizes the run context by its type. Left untyped, ``ctx`` becomes
+    an argument the model is asked to fill in.
+
     Can be used with full metadata (backward compatible)::
+
+        from agents import RunContextWrapper, function_tool
+        from sinan_agentic_core import register_tool
 
         @register_tool(
             name="search",
@@ -148,13 +154,16 @@ def register_tool(
             recovery_hint="Try different query terms.",
         )
         @function_tool
-        async def search(ctx, query: str) -> str: ...
+        async def search(ctx: RunContextWrapper, query: str) -> str: ...
 
     Or with just a name (metadata comes from tools.yaml)::
 
+        from agents import RunContextWrapper, function_tool
+        from sinan_agentic_core import register_tool
+
         @register_tool(name="search")
         @function_tool
-        async def search(ctx, query: str) -> str: ...
+        async def search(ctx: RunContextWrapper, query: str) -> str: ...
     """
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
