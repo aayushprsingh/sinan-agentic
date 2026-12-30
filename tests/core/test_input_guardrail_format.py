@@ -15,12 +15,20 @@ every path that starts an agent and read back what the guardrail was handed.
 
 from __future__ import annotations
 
+import inspect
+import textwrap
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from agents import GuardrailFunctionOutput, Runner, input_guardrail
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    InputGuardrailTripwireTriggered,
+    Runner,
+    input_guardrail,
+)
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from sinan_agentic_core.core.base_runner import BaseAgentRunner
@@ -31,6 +39,7 @@ from sinan_agentic_core.registry.guardrail_registry import (
     GuardrailCategory,
     GuardrailDefinition,
     GuardrailRegistry,
+    register_guardrail,
 )
 from sinan_agentic_core.registry.tool_registry import ToolRegistry
 from sinan_agentic_core.services.chat import chat, chat_streamed, chat_with_hooks
@@ -211,3 +220,50 @@ class TestThroughTheFactory:
         await chat_turn(build_scripted(agent_name, *steps), session)
 
         assert received == [AS_MESSAGES]
+
+
+def _docstring_input_example() -> str:
+    """The input guardrail example of the ``register_guardrail`` docstring.
+
+    It is the indented block under ``Usage:``, up to the next line of prose.
+    """
+    _, usage = (inspect.getdoc(register_guardrail) or "").split("Usage:\n", 1)
+    block: list[str] = []
+    for line in usage.splitlines():
+        if line and not line.startswith(" "):
+            break
+        block.append(line)
+    return textwrap.dedent("\n".join(block))
+
+
+class TestTheDocstringExample:
+    """The example an editor shows for ``register_guardrail`` runs when copied."""
+
+    @pytest.fixture
+    def agent(self, monkeypatch) -> Agent:
+        """An agent guarded by the example, executed exactly as it is published."""
+        registry = GuardrailRegistry()
+        monkeypatch.setattr(
+            "sinan_agentic_core.registry.guardrail_registry._global_registry", registry
+        )
+        exec(_docstring_input_example(), {})
+
+        guardrails = registry.resolve(registry.list_names()).input_guardrails
+        assert len(guardrails) == 1
+        return Agent(name=GUARDED_AGENT, model=ScriptedModel([ANSWER]), input_guardrails=guardrails)
+
+    async def test_it_lets_a_question_through(self, agent) -> None:
+        result = await Runner.run(agent, USER_INPUT, run_config=build_run_config(agent))
+
+        assert result.final_output == FINAL_TEXT
+
+    @pytest.mark.parametrize(
+        "run_input",
+        [
+            pytest.param("  ", id="direct"),
+            pytest.param([*AS_MESSAGES, {"role": "user", "content": "  "}], id="after_history"),
+        ],
+    )
+    async def test_it_rejects_an_empty_newest_message(self, agent, run_input) -> None:
+        with pytest.raises(InputGuardrailTripwireTriggered):
+            await Runner.run(agent, run_input, run_config=build_run_config(agent))
