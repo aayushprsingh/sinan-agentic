@@ -1,16 +1,31 @@
-"""Public accessors for the active turn budget carried on the run context.
+"""Accessors for the active turn budget carried on the run context.
 
 The runner carries the active ``TurnBudget`` on the run context so that
 instruction builders and the ``request_extension`` tool can locate it without
-knowing the storage detail. Every write and read goes through these accessors,
-so the context attribute name is defined here and nowhere else.
+knowing the storage detail. Every write and read goes through this module, so
+where a budget is stored is known here and nowhere else.
 
-These accessors operate on the raw (unwrapped) run context. Callers holding a
+A budget belongs to one run, while a context can serve several. The runner
+opens a :func:`turn_budget_scope` for each run it starts, and inside it these
+accessors answer for that run alone:
+
+- A run following another on the same context starts with no budget.
+- A run started from a tool of another run neither shows that run's budget nor
+  takes it away, even when several such runs overlap.
+
+The context itself holds the budget of the outermost run, which is what stays
+readable once that run has ended.
+
+The functions operate on the raw (unwrapped) run context. Callers holding a
 ``RunContextWrapper`` unwrap it first (see ``utils.tool_helpers.unwrap_context``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -19,11 +34,77 @@ if TYPE_CHECKING:
 _TURN_BUDGET_ATTR = "turn_budget"
 
 
+@dataclass
+class _RunScope:
+    """The budget of one run in progress, and the run it was started from.
+
+    ``nested`` is True when a run further out works on the same context.
+    """
+
+    context: Any
+    outer: _RunScope | None
+    nested: bool
+    budget: TurnBudget | None = None
+
+
+# A context variable rather than a field on the run context: the SDK runs each
+# tool call in its own task or thread, which inherits the scope of the run that
+# called it, so runs nested in parallel tool calls never see one another's.
+_current_scope: ContextVar[_RunScope | None] = ContextVar("turn_budget_scope", default=None)
+
+
+def _scope_on(context: Any) -> _RunScope | None:
+    """Return the innermost run in progress on *context* that the caller is part of."""
+    scope = _current_scope.get()
+    while scope is not None and scope.context is not context:
+        scope = scope.outer
+    return scope
+
+
+@contextmanager
+def turn_budget_scope(context: Any) -> Iterator[None]:
+    """Give the run started inside the block a turn budget of its own, unset at first.
+
+    An outermost run also takes the budget an earlier one left off the context.
+    The context is written only when it holds one, so a context that accepts no
+    attribute (``None``, a plain dict) can still serve runs without a budget.
+    """
+    nested = _scope_on(context) is not None
+    if not nested and get_turn_budget(context) is not None:
+        setattr(context, _TURN_BUDGET_ATTR, None)
+
+    token = _current_scope.set(_RunScope(context, outer=_current_scope.get(), nested=nested))
+    try:
+        yield
+    finally:
+        _current_scope.reset(token)
+
+
 def set_turn_budget(context: Any, budget: TurnBudget) -> None:
-    """Carry the active turn budget on the run context."""
+    """Carry the active turn budget on the run context.
+
+    The value lasts until the next run starts on this context: ``execute()`` and
+    ``run_agent()`` both clear it, whoever set it. To give a run a budget, pass
+    ``execute(turn_budget=...)`` or declare it in ``AgentDefinition.capabilities``
+    rather than setting it here beforehand.
+
+    Called during a run, it replaces that run's budget only.
+    """
+    scope = _scope_on(context)
+    if scope is not None:
+        scope.budget = budget
+        if scope.nested:
+            return
     setattr(context, _TURN_BUDGET_ATTR, budget)
 
 
 def get_turn_budget(context: Any) -> TurnBudget | None:
-    """Return the active turn budget carried on the run context, or None."""
+    """Return the active turn budget carried on the run context, or None.
+
+    During a run this is the run's own budget. Otherwise it is the budget of the
+    last run on this context, which stays readable until the next one starts.
+    """
+    scope = _scope_on(context)
+    if scope is not None:
+        return scope.budget
     return getattr(context, _TURN_BUDGET_ATTR, None)
