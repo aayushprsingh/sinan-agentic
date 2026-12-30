@@ -27,6 +27,7 @@ from openai.types.responses import (
     ResponseReasoningSummaryPartDoneEvent,
     ResponseReasoningSummaryTextDeltaEvent,
 )
+from openai.types.responses.response_usage import InputTokensDetailsCacheWriteTokensDetails
 from openai.types.shared import Reasoning
 
 from sinan_agentic_core.core.base_runner import (
@@ -640,6 +641,27 @@ class TestStreamedRunsReportTheProvidersCachedTokens:
         data = await self._stream(runner, [make_model_response(cached_tokens=256)])
 
         assert data["usage"]["input_tokens_details"]["cached_tokens"] == 256
+
+    async def test_the_answer_event_carries_the_cache_writes_and_their_split(self, runner):
+        """The two lifetimes are billed at different rates, so a stream consumer needs both."""
+        data = await self._stream(
+            runner,
+            [
+                make_model_response(
+                    cache_write_tokens=80,
+                    cache_write_split=InputTokensDetailsCacheWriteTokensDetails(
+                        ttl_30m_tokens=50, ttl_12h_tokens=30
+                    ),
+                )
+            ],
+        )
+
+        details = data["usage"]["input_tokens_details"]
+        assert details["cache_write_tokens"] == 80
+        assert details["cache_write_tokens_details"] == {
+            "ttl_30m_tokens": 50,
+            "ttl_12h_tokens": 30,
+        }
 
     async def test_the_count_accumulates_over_every_response_of_the_run(self, runner):
         await self._stream(
@@ -1566,6 +1588,11 @@ class TestTheRescueCallReportsTheProvidersCachedTokens:
         usage = await self._rescue_usage(runner, make_completion_usage(cached_tokens=256))
 
         assert usage["input_tokens_details"]["cached_tokens"] == 256
+
+    async def test_the_cache_write_count_comes_from_the_response(self, runner):
+        usage = await self._rescue_usage(runner, make_completion_usage(cache_write_tokens=80))
+
+        assert usage["input_tokens_details"]["cache_write_tokens"] == 80
 
     async def test_the_reasoning_count_comes_from_the_response(self, runner):
         usage = await self._rescue_usage(runner, make_completion_usage(reasoning_tokens=9))
