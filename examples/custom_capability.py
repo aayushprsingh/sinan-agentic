@@ -116,7 +116,8 @@ register_agent(
 
 async def run() -> None:
     runner = BaseAgentRunner()
-    context = AgentContext()
+    # AgentContext requires a connector; this agent uses no database.
+    context = AgentContext(database_connector=None)
     session = AgentSession(session_id="custom-cap-demo")
 
     print("Asking the agent for the time...\n")
