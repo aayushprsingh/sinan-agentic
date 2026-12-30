@@ -16,7 +16,7 @@ A framework for building AI agents using the OpenAI Agents SDK. Fork this reposi
 - **Registry Pattern** - Central registries for agents, tools, and guardrails
 - **Agent Factory** - `create_agent_from_registry()` builds an `Agent` in one call
 - **Chat Service** - `chat()`, `chat_with_hooks()`, `chat_streamed()` for API endpoints
-- **Token Usage Tracking** - Every chat/run returns token counts (input, output, cached, reasoning)
+- **Token Usage Tracking** - Every chat/run returns token counts (input, output, cached, cache writes, reasoning)
 - **RunHooks** - Track tool calls in real time via `StreamingRunHooks`
 - **Session** - In-memory or SQLite-backed conversation history
 - **Dynamic Context** - Pass runtime data to instructions and tools
@@ -228,7 +228,11 @@ print(result["usage"])
 #     "input_tokens": 1500,
 #     "output_tokens": 350,
 #     "total_tokens": 1850,
-#     "input_tokens_details": {"cached_tokens": 200},
+#     "input_tokens_details": {
+#         "cached_tokens": 200,
+#         "cache_write_tokens": 80,
+#         "cache_write_tokens_details": {"ttl_30m_tokens": 50, "ttl_12h_tokens": 30},
+#     },
 #     "output_tokens_details": {"reasoning_tokens": 0},
 # }
 
@@ -239,6 +243,8 @@ async for event in chat_streamed("Hello", "my_agent", session):
 ```
 
 `cached_tokens` is the count the provider served from its prompt cache, summed over the run's calls. A zero therefore means the cache was genuinely cold, not that the number went uncounted — which is what makes it usable as evidence when tuning a prompt for cache hits.
+
+`cache_write_tokens` is the count the provider wrote to that cache, summed the same way. Writes kept for 30 minutes and writes kept for 12 hours are billed at different rates, so `cache_write_tokens_details` splits the total between the two. It is `None` when the provider reported no split, or reported one for only some of the run's writes; the overflow rescue call never carries one. Check for `None` before pricing a run from the split: the total is still reported.
 
 ### Pinning the prompt cache shard
 

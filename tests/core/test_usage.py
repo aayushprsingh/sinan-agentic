@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import Mock
+
+from openai.types.responses.response_usage import InputTokensDetailsCacheWriteTokensDetails
 
 from sinan_agentic_core.core.usage import (
     aggregate_usage,
@@ -21,6 +24,10 @@ class TestTheRecordShape:
             output_tokens=40,
             total_tokens=340,
             cached_tokens=256,
+            cache_write_tokens=80,
+            cache_write_split=InputTokensDetailsCacheWriteTokensDetails(
+                ttl_30m_tokens=50, ttl_12h_tokens=30
+            ),
             reasoning_tokens=8,
         )
 
@@ -29,7 +36,11 @@ class TestTheRecordShape:
             "input_tokens": 300,
             "output_tokens": 40,
             "total_tokens": 340,
-            "input_tokens_details": {"cached_tokens": 256},
+            "input_tokens_details": {
+                "cached_tokens": 256,
+                "cache_write_tokens": 80,
+                "cache_write_tokens_details": {"ttl_30m_tokens": 50, "ttl_12h_tokens": 30},
+            },
             "output_tokens_details": {"reasoning_tokens": 8},
         }
 
@@ -41,14 +52,20 @@ class TestTheRecordShape:
             "output_tokens": 20,
             "total_tokens": 120,
             "cached_tokens": 0,
+            "cache_write_tokens": 80,
+            "cache_write_split": InputTokensDetailsCacheWriteTokensDetails(
+                ttl_30m_tokens=50, ttl_12h_tokens=30
+            ),
             "reasoning_tokens": 0,
         }
         first = usage_record(**counts)
         second = usage_record(**counts)
 
         first["input_tokens_details"]["cached_tokens"] = 42
+        first["input_tokens_details"]["cache_write_tokens_details"]["ttl_30m_tokens"] = 42
 
         assert second["input_tokens_details"]["cached_tokens"] == 0
+        assert second["input_tokens_details"]["cache_write_tokens_details"]["ttl_30m_tokens"] == 50
 
 
 class TestAggregatingARun:
@@ -89,6 +106,66 @@ class TestAggregatingARun:
         assert aggregate_usage(result)["total_tokens"] == 0
 
 
+class TestTheCacheWritesOfARun:
+    """Writes are billed too, at a rate that depends on how long they are kept."""
+
+    @staticmethod
+    def _details(*responses: Mock) -> dict[str, Any]:
+        """The input details of a run that made these model calls."""
+        result = Mock()
+        result.raw_responses = list(responses)
+        details: dict[str, Any] = aggregate_usage(result)["input_tokens_details"]
+        return details
+
+    @staticmethod
+    def _response(*, ttl_30m: int, ttl_12h: int) -> Mock:
+        """A response whose provider broke its writes down by lifetime."""
+        return make_model_response(
+            cache_write_tokens=ttl_30m + ttl_12h,
+            cache_write_split=InputTokensDetailsCacheWriteTokensDetails(
+                ttl_30m_tokens=ttl_30m, ttl_12h_tokens=ttl_12h
+            ),
+        )
+
+    def test_the_total_and_the_split_sum_over_every_response(self) -> None:
+        details = self._details(
+            self._response(ttl_30m=50, ttl_12h=30), self._response(ttl_30m=5, ttl_12h=0)
+        )
+
+        assert details["cache_write_tokens"] == 85
+        assert details["cache_write_tokens_details"] == {
+            "ttl_30m_tokens": 55,
+            "ttl_12h_tokens": 30,
+        }
+
+    def test_a_total_without_a_split_leaves_the_split_unknown(self) -> None:
+        """Zeros would claim that neither lifetime was billed, against the total."""
+        details = self._details(make_model_response(cache_write_tokens=80))
+
+        assert details["cache_write_tokens"] == 80
+        assert details["cache_write_tokens_details"] is None
+
+    def test_one_response_without_a_split_leaves_the_runs_split_unknown(self) -> None:
+        """A split covering some of the writes would price the run too low."""
+        details = self._details(
+            self._response(ttl_30m=50, ttl_12h=30), make_model_response(cache_write_tokens=20)
+        )
+
+        assert details["cache_write_tokens"] == 100
+        assert details["cache_write_tokens_details"] is None
+
+    def test_a_response_that_wrote_nothing_does_not_hide_the_split(self) -> None:
+        details = self._details(self._response(ttl_30m=50, ttl_12h=30), make_model_response())
+
+        assert details["cache_write_tokens_details"] == {
+            "ttl_30m_tokens": 50,
+            "ttl_12h_tokens": 30,
+        }
+
+    def test_a_run_that_wrote_nothing_reports_a_zero_total(self) -> None:
+        assert self._details(make_model_response())["cache_write_tokens"] == 0
+
+
 class TestTheContextWindowHighWaterMark:
     def test_the_last_call_input_is_reported_not_the_sum(self) -> None:
         """Summed input counts the replayed history once per call."""
@@ -124,6 +201,13 @@ class TestAChatCompletionsResponse:
 
         assert record["input_tokens_details"]["cached_tokens"] == 256
 
+    def test_the_provider_cache_write_count_is_reported_with_its_split_unknown(self) -> None:
+        """Chat completions carry the write total and no breakdown by lifetime."""
+        record = completion_usage_record(make_completion_usage(cache_write_tokens=80))
+
+        assert record["input_tokens_details"]["cache_write_tokens"] == 80
+        assert record["input_tokens_details"]["cache_write_tokens_details"] is None
+
     def test_the_provider_reasoning_count_is_reported(self) -> None:
         record = completion_usage_record(make_completion_usage(reasoning_tokens=9))
 
@@ -150,15 +234,18 @@ class TestAChatCompletionsResponse:
         record = completion_usage_record(usage)
 
         assert record["input_tokens_details"]["cached_tokens"] == 0
+        assert record["input_tokens_details"]["cache_write_tokens"] == 0
         assert record["output_tokens_details"]["reasoning_tokens"] == 0
 
     def test_a_provider_that_omits_the_counts_inside_them_reports_zeros(self) -> None:
         """Every count inside a detail block is nullable on the provider's type."""
         usage = make_completion_usage()
         usage.prompt_tokens_details.cached_tokens = None
+        usage.prompt_tokens_details.cache_write_tokens = None
         usage.completion_tokens_details.reasoning_tokens = None
 
         record = completion_usage_record(usage)
 
         assert record["input_tokens_details"]["cached_tokens"] == 0
+        assert record["input_tokens_details"]["cache_write_tokens"] == 0
         assert record["output_tokens_details"]["reasoning_tokens"] == 0
