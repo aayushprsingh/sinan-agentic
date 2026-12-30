@@ -11,12 +11,13 @@ are pinned here, on the real SDK loop and through both streaming paths:
   saved by the path itself, and so does the answer before one that was rejected.
 
 A run also owns its queue until it ends, so a reader that stops early has to end it.
+``chat_streamed()`` ends a run without a queue as well, and that is pinned here beside it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -547,12 +548,19 @@ async def _raise_in_runner(
     await _through_runner(agent, session, queue, react)
 
 
-def _cancelled(run: Callable[..., Awaitable[Any]]) -> Any:
-    """Cancel the task driving *run*, again on every step until it ends.
+async def _cancel_until_done(task: asyncio.Task[Any]) -> None:
+    """Cancel *task* again on every step until it ends.
 
     A server that drops a request does this: a cancel scope repeats the
     cancellation for as long as the task keeps waiting.
     """
+    while not task.done():
+        task.cancel()
+        await asyncio.sleep(0)
+
+
+def _cancelled(run: Callable[..., Awaitable[Any]]) -> Any:
+    """Cancel the task driving *run* once its reader stops."""
 
     async def leave(agent: Agent, session: AgentSession, queue: RunInputQueue, stop: Stop) -> None:
         stopped = asyncio.Event()
@@ -565,9 +573,7 @@ def _cancelled(run: Callable[..., Awaitable[Any]]) -> Any:
         await asyncio.wait(
             (task, asyncio.create_task(stopped.wait())), return_when=asyncio.FIRST_COMPLETED
         )
-        while not task.done():
-            task.cancel()
-            await asyncio.sleep(0)
+        await _cancel_until_done(task)
 
     return leave
 
@@ -636,6 +642,56 @@ class TestAReaderThatStopsEarly:
 
         taken = [item for item in await session.get_items() if item == _user(FOLLOW_UP)]
         assert len(taken) + len(queue.take_pending_input()) == 1
+
+
+async def _close_chat(stream: AsyncGenerator[Event, None], tool_started: asyncio.Event) -> None:
+    async for event in stream:
+        if event["event"] == "tool_call":
+            await tool_started.wait()
+            break
+    await stream.aclose()
+
+
+async def _cancel_chat(stream: AsyncGenerator[Event, None], tool_started: asyncio.Event) -> None:
+    async def read() -> None:
+        async for _ in stream:
+            pass
+
+    task = asyncio.create_task(read())
+    await tool_started.wait()
+    await _cancel_until_done(task)
+
+
+@pytest.mark.parametrize("leave", [_close_chat, _cancel_chat], ids=["closed", "cancelled"])
+async def test_a_chat_without_a_queue_ends_with_its_reader_too(session, leave):
+    started, release = asyncio.Event(), asyncio.Event()
+    outcome: list[str] = []
+
+    @function_tool
+    async def lookup() -> str:
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            outcome.append("cancelled")
+            raise
+        outcome.append("finished")
+        return "sunny"
+
+    agent = _agent(
+        [function_call("lookup", {}, call_id="call-1")],
+        [assistant_message(PARIS)],
+        tools=[lookup],
+    )
+
+    await leave(chat_streamed(QUESTION, agent=agent, session=session), started)
+
+    assert outcome == ["cancelled"]
+    release.set()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert len(agent.model.calls) == 1
+    assert await session.get_items() == [_user(QUESTION)]
 
 
 class TestReach:

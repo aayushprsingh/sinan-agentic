@@ -87,6 +87,7 @@ from ..core.reasoning import (
 from ..core.run_config import build_run_config
 from ..core.run_errors import run_error_payload, streamed_failure_stage
 from ..core.stream_preview import tool_output_preview
+from ..core.streamed_run import end_streamed_run
 from ..core.tool_call_events import tool_call_name, tool_call_stream_events
 from ..core.usage import aggregate_usage
 from ..registry.agent_factory import create_agent_from_registry
@@ -430,9 +431,15 @@ async def chat_streamed(
         several answers in one turn; ``answer`` comes once and carries the last.
         The messages the run took and the answers they followed are added to
         *session*, whether or not the run then fails. A message it never took
-        stays in the queue, for ``input_queue.take_pending_input()``. Closing
-        this generator early cancels a run that has a queue, and returns once
-        the run has ended and given the queue back.
+        stays in the queue, for ``input_queue.take_pending_input()`` once the
+        run has ended.
+
+        The run does not outlive its reader, with or without a queue. Closing
+        this generator early, or cancelling the task waiting on it, cancels the
+        run and returns once it has ended: the agent makes no further model or
+        tool call, and its answer is not added to *session*. An async tool call
+        in progress is cancelled. A synchronous one, or one that ignores cancellation,
+        finishes on its own and its result is dropped.
 
         The ``answer`` payload owns its ``tools_called`` list: it is copied out
         of the accumulator this run appends to rather than aliased to it, so the
@@ -534,7 +541,9 @@ async def chat_streamed(
                         "data": {"agent": event.new_agent.name},
                     }
         finally:
-            if input_queue is not None:
+            if input_queue is None:
+                await end_streamed_run(result)
+            else:
                 await settle_live_input(result, session, resolved)
 
         # Final answer

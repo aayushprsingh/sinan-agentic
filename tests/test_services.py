@@ -505,6 +505,7 @@ def _streamed_result(response="ok"):
         yield  # make it an async generator
 
     result.stream_events = no_events
+    result.run_loop_task = None
     return result
 
 
@@ -1042,6 +1043,7 @@ class TestChatStreamed:
             yield mock_agent_event
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         session = AgentSession(session_id="test")
 
@@ -1090,6 +1092,7 @@ class TestChatStreamed:
             yield  # make it an async generator
 
         mock_result.stream_events = empty_stream
+        mock_result.run_loop_task = None
 
         session = AgentSession(session_id="test")
 
@@ -1368,6 +1371,7 @@ class TestChatStreamedReasoning:
                 yield raw
 
         mock_result.stream_events = stream_events
+        mock_result.run_loop_task = None
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
             mock_factory.return_value = make_agent_double()
@@ -1477,6 +1481,7 @@ class TestChatStreamedAnswerOwnsItsToolList:
             yield cls._tool_call_event()
 
         result.stream_events = stream_events
+        result.run_loop_task = None
         session = AgentSession(session_id="test")
         payload, accumulator = None, None
 

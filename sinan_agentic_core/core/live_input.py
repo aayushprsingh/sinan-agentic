@@ -22,7 +22,6 @@ are decided here:
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 from agents import Agent, InputItem, ItemHelpers, MessageOutputItem, RunResultStreaming
@@ -37,6 +36,7 @@ from openai.types.responses import (
 from ..session import AgentSession
 from .reasoning import reasoning_stream_event
 from .run_errors import RunFailureStage, streamed_failure_stage
+from .streamed_run import end_streamed_run
 
 __all__ = ["PartialOutput", "settle_live_input"]
 
@@ -100,33 +100,9 @@ async def settle_live_input(
         starting_agent: The agent the run was started on.
     """
     try:
-        await _end_run(result)
+        await end_streamed_run(result)
     finally:
         await session.add_items(_live_input_messages(result, starting_agent))
-
-
-async def _end_run(result: RunResultStreaming) -> None:
-    """Stop *result* if it is still working, and wait until its queue is released.
-
-    A cancellation received meanwhile is raised once the run has ended: a server that
-    drops a request can repeat it on every step, and leaving at the first one would
-    leave the queue with the run.
-    """
-    result.cancel()
-    if result.run_loop_task is None:
-        return
-    # The SDK releases the queue in a callback of its own on this task, added before
-    # this one and so called before it.
-    ended = asyncio.Event()
-    result.run_loop_task.add_done_callback(lambda _: ended.set())
-    cancelled: asyncio.CancelledError | None = None
-    while not ended.is_set():
-        try:
-            await ended.wait()
-        except asyncio.CancelledError as error:
-            cancelled = error
-    if cancelled is not None:
-        raise cancelled
 
 
 def _live_input_messages(
