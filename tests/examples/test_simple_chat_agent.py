@@ -1,14 +1,15 @@
-"""The simple chat example builds its agent with instructions resolved against the definition."""
+"""The simple chat example builds its agent from the definition, and its tools run when called."""
 
 import dataclasses
 from types import ModuleType
 from typing import Any
 
 import pytest
-from agents import Agent, RunContextWrapper
+from agents import Agent, FunctionTool, RunContextWrapper
 
+from sinan_agentic_core import create_agent_from_registry
 from sinan_agentic_core.registry.agent_registry import AgentDefinition
-from tests.examples.conftest import load_example, record_runs
+from tests.examples.conftest import load_example, record_runs, run_tool_call
 
 AGENT_NAME = "assistant"
 
@@ -57,3 +58,33 @@ async def test_callable_instructions_resolve_against_the_definition(
     assert await agent.get_system_prompt(RunContextWrapper(None)) == (
         f"You are {example.assistant_agent.description}."
     )
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [("get_current_time", []), ("calculate", ["expression"])],
+)
+def test_the_model_is_asked_only_for_what_the_tool_uses(
+    example: ModuleType, tool_name: str, arguments: list[str]
+) -> None:
+    tool = getattr(example, tool_name)
+
+    assert isinstance(tool, FunctionTool)
+    assert list(tool.params_json_schema["properties"]) == arguments
+    assert tool.params_json_schema["required"] == arguments
+
+
+@pytest.mark.usefixtures("example")
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "expected"),
+    [
+        ("get_current_time", {}, "'timezone': 'local'"),
+        ("calculate", {"expression": "6 * 7"}, "'result': 42"),
+    ],
+)
+async def test_the_tool_answers_the_agent(
+    tool_name: str, arguments: dict[str, str], expected: str
+) -> None:
+    agent = create_agent_from_registry(AGENT_NAME)
+
+    assert expected in await run_tool_call(agent, tool_name, arguments)
