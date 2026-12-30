@@ -20,6 +20,7 @@ from agents import (
     RunContextWrapper,
     RunErrorHandlers,
     RunHooks,
+    RunInputQueue,
     Runner,
 )
 from agents.items import TResponseInputItem
@@ -42,6 +43,7 @@ from ..session import AgentSession, ConversationHistory
 from ..utils.turn_budget_context import set_turn_budget
 from .capabilities import Capability
 from .code_interpreter import request_code_interpreter_outputs
+from .live_input import PartialOutput, settle_live_input
 from .model_retry import build_model_retry_settings
 from .model_settings import (
     PROMPT_CACHE_KEY_FIELD,
@@ -302,6 +304,7 @@ class BaseAgentRunner:
         prompt_cache_key: str | None = None,
         effort: ReasoningEffort | None = None,
         verbosity: Verbosity | None = None,
+        input_queue: RunInputQueue | None = None,
     ) -> Any:
         """Run an agent and return its final_output directly.
 
@@ -344,11 +347,24 @@ class BaseAgentRunner:
                 their own declarations.
             verbosity: Answer length for this run, on the same terms as
                 *effort*.
+            input_queue: Where the user's messages reach this run while it is
+                working (requires streaming=True). ``add_input()`` queues one for
+                the next model call; ``steer()`` also interrupts the call in
+                progress when that is safe. The queue follows the run: an agent
+                handed off to takes from it, a sub-agent called as a tool does
+                not. See :meth:`_execute_streamed` for what it changes.
 
         Returns:
-            Agent's final_output (dataclass, dict, or string)
+            Agent's final_output (dataclass, dict, or string). With an
+            *input_queue*, the answer to the last message the run took.
+
+        Raises:
+            ValueError: If the agent is not registered, or *input_queue* is given
+                without ``streaming=True``.
         """
         self.last_failure_stage = None
+        if input_queue is not None and not streaming:
+            raise ValueError("'input_queue' requires streaming=True")
         agent_def = self._get_agent_definition(agent_name)
 
         # A boolean is a declaration, not a capability — translate it the way the
@@ -387,6 +403,7 @@ class BaseAgentRunner:
                 prompt_cache_key=prompt_cache_key,
                 effort=effort,
                 verbosity=verbosity,
+                input_queue=input_queue,
             )
         elif fallback_on_overflow:
             return await self._execute_with_fallback(
@@ -686,6 +703,7 @@ class BaseAgentRunner:
         prompt_cache_key: str | None = None,
         effort: ReasoningEffort | None = None,
         verbosity: Verbosity | None = None,
+        input_queue: RunInputQueue | None = None,
     ) -> Any:
         """Run agent with token-level streaming via Runner.run_streamed().
 
@@ -695,6 +713,7 @@ class BaseAgentRunner:
         Events delivered to ``on_event``::
 
             {"event": "text_delta",         "data": {"delta": "..."}}
+            {"event": "output_discarded",   "data": {"text": "..."}}
             {"event": "reasoning_part_added", "data": {"index": 0}}
             {"event": "reasoning_delta",    "data": {"delta": "...", "index": 0}}
             {"event": "reasoning_part_done", "data": {"index": 0, "text": "..."}}
@@ -737,6 +756,17 @@ class BaseAgentRunner:
         run appends to, so the event stays a fixed record of what ran. Only the
         container is copied; the entries are plain tool names.
 
+        A run given an *input_queue* takes the user's messages while it works.
+        ``output_discarded`` says that a message interrupted a response partway:
+        ``text`` is what that response had streamed, and neither it nor any
+        reasoning since the last ``reasoning`` event will be confirmed. A message
+        taken after an answer starts another one, so ``message_output`` can close
+        several answers; ``answer`` and the returned value carry the last. The
+        messages the run took and the answers they followed are added to the
+        session, whether or not the run then fails. When ``on_event`` raises or
+        this call is cancelled, a run that has a queue is cancelled too, and has
+        given the queue back by the time the error reaches the caller.
+
         A failed run raises, and delivers no event of its own. Which part of it
         raised is kept as ``self.last_failure_stage``, a ``RunFailureStage``, or
         ``None`` when the error came from neither a model call nor a guardrail.
@@ -771,7 +801,7 @@ class BaseAgentRunner:
         if hooks:
             run_kwargs["hooks"] = hooks
 
-        run_config = self._build_run_config(agent_def, capabilities)
+        run_config = self._build_run_config(agent_def, capabilities, input_queue)
         if run_config is not None:
             run_kwargs["run_config"] = run_config
 
@@ -781,12 +811,16 @@ class BaseAgentRunner:
 
         result = Runner.run_streamed(**run_kwargs)
 
+        partial_output = PartialOutput()
         tools_called: list[str] = []
         reasoning_said: list[str] = []
 
         try:
             async for event in result.stream_events():
                 if event.type == "raw_response_event":
+                    discarded = partial_output.observe(event.data)
+                    if on_event and discarded:
+                        on_event(discarded)
                     if isinstance(event.data, ResponseTextDeltaEvent):
                         if on_event and event.data.delta:
                             on_event({"event": "text_delta", "data": {"delta": event.data.delta}})
@@ -835,6 +869,9 @@ class BaseAgentRunner:
         except Exception:
             self.last_failure_stage = streamed_failure_stage(result)
             raise
+        finally:
+            if input_queue is not None:
+                await settle_live_input(result, session, agent)
 
         response = result.final_output
         await session.add_items([{"role": "assistant", "content": response}])
@@ -1002,6 +1039,7 @@ class BaseAgentRunner:
         self,
         agent_def: Any,
         capabilities: Sequence[Capability] = (),
+        input_queue: RunInputQueue | None = None,
     ) -> RunConfig | None:
         """Build the SDK run config for an agent, or None when defaults apply.
 
@@ -1026,6 +1064,7 @@ class BaseAgentRunner:
                 the config
             capabilities: The run's capabilities, already cloned and reset.
                 Empty — as on ``run_agent()``, which runs none — steers nothing.
+            input_queue: Where the run takes messages sent while it is working.
 
         Returns:
             Configured RunConfig, or None when no setting differs from the default
@@ -1041,6 +1080,9 @@ class BaseAgentRunner:
         model_input_filter = build_model_input_filter(agent_def.tool_output_trim, capabilities)
         if model_input_filter is not None:
             config_kwargs["call_model_input_filter"] = model_input_filter
+
+        if input_queue is not None:
+            config_kwargs["input_queue"] = input_queue
 
         if not config_kwargs:
             return None
