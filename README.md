@@ -155,6 +155,11 @@ a `reasoning` list beside the response, and `chat_with_hooks()` yields one
 `reasoning` event just before the answer. `BaseAgentRunner.last_reasoning`
 holds them after a non-streamed run.
 
+`last_reasoning` is emptied when a run starts, so it never describes an earlier
+one. It stays empty when the run fails before it has an answer, when the answer
+comes from the overflow rescue, whose call returns no summary, and after
+`run_agent()`, which does not record any.
+
 ### Adding to or correcting a running chat
 
 A user who sees an answer going the wrong way does not have to wait for its end. Pass a `RunInputQueue` to `chat_streamed()` or `BaseAgentRunner.execute(streaming=True)`, keep a reference to it, and send the user's messages through it while the turn runs:

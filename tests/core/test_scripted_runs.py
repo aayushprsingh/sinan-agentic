@@ -558,21 +558,30 @@ class TestRunAgentRunsForReal:
 
 
 # ------------------------------------------------------------------ #
-# The runner's usage record between runs
+# The runner's records between runs
 # ------------------------------------------------------------------ #
 
 
-class TestARunStartsWithNoUsageRecord:
-    """One runner drives many runs, and an application adds up what each one used.
+class TestARunStartsWithNoRecordOfTheLastOne:
+    """One runner drives many runs, and an application reads its records after each.
 
-    A record left over from the run before would be counted twice.
+    Usage left over from the run before would be counted twice, and reasoning
+    left over would be shown against another question.
     """
+
+    EARLIER_REASONING = ["weighing the earlier question"]
 
     @pytest.fixture
     def used_runner(self, runner):
-        """A runner still holding the usage of an earlier run."""
+        """A runner still holding the records of an earlier run."""
         runner.last_usage = completion_usage_record(make_completion_usage())
+        runner.last_reasoning = list(self.EARLIER_REASONING)
         return runner
+
+    @staticmethod
+    def _assert_no_records(runner):
+        assert runner.last_usage is None
+        assert runner.last_reasoning == []
 
     @pytest.mark.parametrize(
         "mode",
@@ -582,39 +591,54 @@ class TestARunStartsWithNoUsageRecord:
             pytest.param({"streaming": True}, id="streaming"),
         ],
     )
-    async def test_a_failed_run_leaves_none(self, used_runner, context, session, mode):
+    async def test_a_failed_run_leaves_no_records(self, used_runner, context, session, mode):
         with scripted_run(used_runner, TimeoutError("model timed out")):
             with pytest.raises(TimeoutError):
                 await used_runner.execute(
                     "assistant", context, session, input_text="weather?", **mode
                 )
 
-        assert used_runner.last_usage is None
+        self._assert_no_records(used_runner)
 
-    async def test_a_run_that_never_reaches_the_model_leaves_none(
+    async def test_a_run_that_never_reaches_the_model_leaves_no_records(
         self, used_runner, context, session
     ):
         with pytest.raises(ValueError, match="not found in registry"):
             await used_runner.execute("missing", context, session)
 
-        assert used_runner.last_usage is None
+        self._assert_no_records(used_runner)
 
-    async def test_a_rescue_whose_provider_reports_no_usage_leaves_none(
+    async def test_a_rescue_whose_provider_reports_no_usage_leaves_no_records(
         self, used_runner, context, session
     ):
         await _rescued_run(used_runner, context, session)
 
-        assert used_runner.last_usage is None
+        self._assert_no_records(used_runner)
 
-    async def test_run_agent_leaves_none_when_it_succeeds(self, used_runner, context, session):
-        """It hands its usage to the caller, so the runner holds no record of it."""
+    async def test_run_agent_leaves_no_records_when_it_succeeds(
+        self, used_runner, context, session
+    ):
+        """It hands its usage to the caller, so the runner holds no record of the run."""
         with scripted_run(used_runner, [assistant_message("Answered.")]):
             await used_runner.run_agent("assistant", session, context, "hello")
 
-        assert used_runner.last_usage is None
+        self._assert_no_records(used_runner)
 
-    async def test_run_agent_leaves_none_when_it_fails(self, used_runner, context, session):
+    async def test_run_agent_leaves_no_records_when_it_fails(self, used_runner, context, session):
         with pytest.raises(ValueError, match="not found in registry"):
             await used_runner.run_agent("missing", session, context)
 
-        assert used_runner.last_usage is None
+        self._assert_no_records(used_runner)
+
+    async def test_reasoning_a_caller_kept_survives_the_next_run(
+        self, used_runner, context, session
+    ):
+        """The next run starts a new list, so it never empties one already handed out."""
+        kept = used_runner.last_reasoning
+
+        with scripted_run(used_runner, TimeoutError("model timed out")):
+            with pytest.raises(TimeoutError):
+                await used_runner.execute("assistant", context, session, input_text="weather?")
+
+        assert kept == self.EARLIER_REASONING
+        assert used_runner.last_reasoning is not kept
