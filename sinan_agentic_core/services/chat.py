@@ -70,7 +70,7 @@ from agents import Agent, ItemHelpers, RunInputQueue, Runner, RunResultStreaming
 from openai.types.responses import ResponseTextDeltaEvent
 
 from ..core.code_interpreter import request_code_interpreter_outputs
-from ..core.live_input import PartialOutput, live_input_messages
+from ..core.live_input import PartialOutput, settle_live_input
 from ..core.model_settings import (
     ReasoningEffort,
     Verbosity,
@@ -430,7 +430,9 @@ async def chat_streamed(
         several answers in one turn; ``answer`` comes once and carries the last.
         The messages the run took and the answers they followed are added to
         *session*, whether or not the run then fails. A message it never took
-        stays in the queue, for ``input_queue.take_pending_input()``.
+        stays in the queue, for ``input_queue.take_pending_input()``. Closing
+        this generator early cancels a run that has a queue, and returns once
+        the run has ended and given the queue back.
 
         The ``answer`` payload owns its ``tools_called`` list: it is copied out
         of the accumulator this run appends to rather than aliased to it, so the
@@ -532,7 +534,8 @@ async def chat_streamed(
                         "data": {"agent": event.new_agent.name},
                     }
         finally:
-            await session.add_items(live_input_messages(result))
+            if input_queue is not None:
+                await settle_live_input(result, session, resolved)
 
         # Final answer
         response = result.final_output

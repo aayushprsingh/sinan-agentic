@@ -8,13 +8,15 @@ are pinned here, on the real SDK loop and through both streaming paths:
 - A steer can drop a response whose text was already streamed, and the SDK starts
   the next one without saying so. The stream has to withdraw that text.
 - Neither path gives the SDK a session, so the messages a run took have to be
-  saved by the path itself.
+  saved by the path itself, and so does the answer before one that was rejected.
+
+A run also owns its queue until it ends, so a reader that stops early has to end it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -23,6 +25,7 @@ from agents import (
     Agent,
     GuardrailFunctionOutput,
     InputGuardrail,
+    OutputGuardrail,
     RunInputQueue,
     function_tool,
 )
@@ -48,6 +51,7 @@ QUESTION = "weather in Paris?"
 CORRECTION = "I meant Rome."
 PARIS = "It is sunny in Paris."
 ROME = "It is raining in Rome."
+FOLLOW_UP = "And Rome?"
 PARTIAL = "It is sun"
 
 Event = dict[str, Any]
@@ -270,7 +274,7 @@ class TestFollowUp:
         agent = _agent([assistant_message(PARIS)], [assistant_message(ROME)])
 
         events = await run(
-            agent, session, queue, _once("message_output", lambda: queue.add_input("And Rome?"))
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
         )
 
         assert _named(events, "message_output", "output_discarded", "answer") == [
@@ -281,7 +285,7 @@ class TestFollowUp:
         assert await session.get_items() == [
             _user(QUESTION),
             _assistant(PARIS),
-            _user("And Rome?"),
+            _user(FOLLOW_UP),
             _assistant(ROME),
         ]
 
@@ -309,7 +313,7 @@ class TestFollowUp:
 
     async def test_messages_taken_together_stay_in_order(self, run, queue, session):
         def send_two() -> None:
-            queue.add_input("And Rome?")
+            queue.add_input(FOLLOW_UP)
             queue.add_input("And Oslo?")
 
         agent = _agent([assistant_message(PARIS)], [assistant_message(ROME)])
@@ -319,7 +323,7 @@ class TestFollowUp:
         assert await session.get_items() == [
             _user(QUESTION),
             _assistant(PARIS),
-            _user("And Rome?"),
+            _user(FOLLOW_UP),
             _user("And Oslo?"),
             _assistant(ROME),
         ]
@@ -328,14 +332,14 @@ class TestFollowUp:
         agent = _agent([assistant_message(PARIS)], TimeoutError("provider down"))
 
         events = await run(
-            agent, session, queue, _once("message_output", lambda: queue.add_input("And Rome?"))
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
         )
 
         assert events[-1]["event"] == "error"
         assert await session.get_items() == [
             _user(QUESTION),
             _assistant(PARIS),
-            _user("And Rome?"),
+            _user(FOLLOW_UP),
         ]
 
 
@@ -350,12 +354,12 @@ class TestMessagesTheRunNeverTook:
 
     async def test_one_past_the_turn_limit_stays_in_the_queue(self, queue, session):
         agent = _agent([assistant_message(PARIS)])
-        react = _once("message_output", lambda: queue.add_input("And Rome?"))
+        react = _once("message_output", lambda: queue.add_input(FOLLOW_UP))
 
         events = await _through_runner(agent, session, queue, react, max_turns=1)
 
         assert _named(events, "answer") == [("answer", PARIS)]
-        assert queue.take_pending_input() == ["And Rome?"]
+        assert queue.take_pending_input() == [FOLLOW_UP]
 
     async def test_one_an_input_guardrail_rejects_stays_in_the_queue(self, run, queue, session):
         async def refuses_rome(ctx: Any, agent: Any, data: Any) -> GuardrailFunctionOutput:
@@ -374,6 +378,266 @@ class TestMessagesTheRunNeverTook:
         assert await session.get_items() == [_user(QUESTION)]
 
 
+def _trip() -> GuardrailFunctionOutput:
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=True)
+
+
+def _break() -> GuardrailFunctionOutput:
+    raise ConnectionError("moderation service down")
+
+
+def _input_guardrails(
+    refused: str, refuse: Callable[[], GuardrailFunctionOutput], seconds: float = 0
+) -> list[InputGuardrail]:
+    """One guardrail that accepts everything, and one that takes *seconds* to refuse *refused*."""
+    accepted = GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+    async def accepts(ctx: Any, agent: Any, data: Any) -> GuardrailFunctionOutput:
+        return accepted
+
+    async def refuses(ctx: Any, agent: Any, data: Any) -> GuardrailFunctionOutput:
+        await asyncio.sleep(seconds)
+        return refuse() if data[-1]["content"] == refused else accepted
+
+    return [InputGuardrail(accepts), InputGuardrail(refuses)]
+
+
+@pytest.mark.parametrize("refuse", [_trip, _break], ids=["tripwire", "guardrail_error"])
+class TestAnInputGuardrailRefusesAMessageAfterAnAnswer:
+    """The SDK reports the same failure whichever message was refused."""
+
+    async def test_a_refused_follow_up_keeps_the_answer_before_it(
+        self, run, queue, session, refuse
+    ):
+        agent = _agent(
+            [assistant_message(PARIS)], input_guardrails=_input_guardrails(FOLLOW_UP, refuse)
+        )
+
+        events = await run(
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+        )
+
+        assert events[-1]["event"] == "error"
+        assert await session.get_items() == [_user(QUESTION), _assistant(PARIS)]
+        assert queue.take_pending_input() == [FOLLOW_UP]
+
+    async def test_every_answer_is_kept_when_a_later_follow_up_is_refused(
+        self, run, queue, session, refuse
+    ):
+        agent = _agent(
+            [assistant_message(PARIS)],
+            [assistant_message(ROME)],
+            input_guardrails=_input_guardrails("And Oslo?", refuse),
+        )
+        follow_ups = iter([FOLLOW_UP, "And Oslo?"])
+
+        def react(event: Event) -> None:
+            if event["event"] == "message_output":
+                queue.add_input(next(follow_ups))
+
+        await run(agent, session, queue, react)
+
+        assert await session.get_items() == [
+            _user(QUESTION),
+            _assistant(PARIS),
+            _user(FOLLOW_UP),
+            _assistant(ROME),
+        ]
+
+    @pytest.mark.parametrize("opening_guardrails", [0, 2])
+    async def test_a_follow_up_refused_after_a_handoff_keeps_it_too(
+        self, run, queue, session, refuse, opening_guardrails
+    ):
+        specialist = Agent(
+            name="specialist",
+            model=ScriptedModel([[assistant_message(PARIS)]]),
+            input_guardrails=_input_guardrails(FOLLOW_UP, refuse),
+        )
+        agent = _agent(
+            [function_call("transfer_to_specialist", {}, call_id="call-1")],
+            handoffs=[specialist],
+            input_guardrails=_input_guardrails("nothing", refuse)[:opening_guardrails],
+        )
+
+        events = await run(
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+        )
+
+        assert events[-1]["event"] == "error"
+        assert await session.get_items() == [_user(QUESTION), _assistant(PARIS)]
+
+    async def test_an_opening_question_refused_late_keeps_no_answer(
+        self, run, queue, session, refuse
+    ):
+        """A follow-up is waiting here too, so only the refused message differs."""
+        agent = _agent(
+            [assistant_message(PARIS)],
+            input_guardrails=_input_guardrails(QUESTION, refuse, seconds=0.05),
+        )
+
+        events = await run(
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+        )
+
+        assert _named(events, "message_output") == [("message_output", PARIS)]
+        assert events[-1]["event"] == "error"
+        assert await session.get_items() == [_user(QUESTION)]
+
+
+class TestTheRunFailsAfterAnAnswer:
+    async def test_an_agent_that_cannot_take_the_follow_up_keeps_the_answer(
+        self, run, queue, session
+    ):
+        def instructions(ctx: Any, agent: Any) -> str:
+            if queue.pending_input:
+                raise ConnectionError("prompt store down")
+            return "You answer."
+
+        agent = _agent([assistant_message(PARIS)], instructions=instructions)
+
+        events = await run(
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+        )
+
+        assert events[-1]["event"] == "error"
+        assert await session.get_items() == [_user(QUESTION), _assistant(PARIS)]
+        assert queue.take_pending_input() == [FOLLOW_UP]
+
+    @pytest.mark.parametrize("refuse", [_trip, _break], ids=["tripwire", "guardrail_error"])
+    async def test_an_answer_an_output_guardrail_refuses_is_not_kept(
+        self, run, queue, session, refuse
+    ):
+        async def refuses(ctx: Any, agent: Any, output: Any) -> GuardrailFunctionOutput:
+            return refuse()
+
+        agent = _agent([assistant_message(PARIS)], output_guardrails=[OutputGuardrail(refuses)])
+
+        events = await run(
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+        )
+
+        assert events[-1]["event"] == "error"
+        assert await session.get_items() == [_user(QUESTION)]
+
+
+class _ReaderGoneError(Exception):
+    """What a consumer's callback raises once nobody is listening."""
+
+
+Stop = Callable[[Event], bool]
+
+
+async def _leave_chat(
+    agent: Agent, session: AgentSession, queue: RunInputQueue, stop: Stop
+) -> None:
+    stream = chat_streamed(QUESTION, agent=agent, session=session, input_queue=queue)
+    async for event in stream:
+        if stop(event):
+            break
+    await stream.aclose()
+
+
+async def _raise_in_runner(
+    agent: Agent, session: AgentSession, queue: RunInputQueue, stop: Stop
+) -> None:
+    def react(event: Event) -> None:
+        if stop(event):
+            raise _ReaderGoneError
+
+    await _through_runner(agent, session, queue, react)
+
+
+def _cancelled(run: Callable[..., Awaitable[Any]]) -> Any:
+    """Cancel the task driving *run*, again on every step until it ends.
+
+    A server that drops a request does this: a cancel scope repeats the
+    cancellation for as long as the task keeps waiting.
+    """
+
+    async def leave(agent: Agent, session: AgentSession, queue: RunInputQueue, stop: Stop) -> None:
+        stopped = asyncio.Event()
+
+        def react(event: Event) -> None:
+            if stop(event):
+                stopped.set()
+
+        task = asyncio.create_task(run(agent, session, queue, react))
+        await asyncio.wait(
+            (task, asyncio.create_task(stopped.wait())), return_when=asyncio.FIRST_COMPLETED
+        )
+        while not task.done():
+            task.cancel()
+            await asyncio.sleep(0)
+
+    return leave
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [_leave_chat, _raise_in_runner, _cancelled(_through_chat), _cancelled(_through_runner)],
+    ids=["chat_closed", "on_event_raises", "chat_cancelled", "runner_cancelled"],
+)
+class TestAReaderThatStopsEarly:
+    async def test_the_run_ends_and_gives_the_queue_back(self, queue, session, leave):
+        @function_tool
+        def lookup() -> str:
+            return "sunny"
+
+        agent = _agent(
+            [function_call("lookup", {}, call_id="call-1")],
+            [assistant_message(ROME)],
+            tools=[lookup],
+        )
+
+        def stop(event: Event) -> bool:
+            if event["event"] != "tool_call":
+                return False
+            queue.add_input(FOLLOW_UP)
+            return True
+
+        await leave(agent, session, queue, stop)
+
+        assert queue.take_pending_input() == [FOLLOW_UP]
+        assert await session.get_items() == [_user(QUESTION)]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert len(agent.model.calls) == 1
+
+    async def test_what_the_run_took_is_kept(self, queue, session, leave):
+        agent = _agent([assistant_message(PARIS)], _unfinished(_text(PARTIAL)))
+        react = _once("message_output", lambda: queue.add_input(FOLLOW_UP))
+
+        def stop(event: Event) -> bool:
+            react(event)
+            return event == {"event": "text_delta", "data": {"delta": PARTIAL}}
+
+        await leave(agent, session, queue, stop)
+
+        assert queue.take_pending_input() == []
+        assert await session.get_items() == [
+            _user(QUESTION),
+            _assistant(PARIS),
+            _user(FOLLOW_UP),
+        ]
+
+    @pytest.mark.parametrize("last", range(1, 13))
+    async def test_a_message_is_in_the_history_or_the_queue(self, queue, session, leave, last):
+        """Exactly one of the two, whichever event the reader stops at."""
+        agent = _agent([assistant_message(PARIS)], [assistant_message(ROME)])
+        seen: list[Event] = []
+
+        def stop(event: Event) -> bool:
+            if not seen:
+                queue.add_input(FOLLOW_UP)
+            seen.append(event)
+            return len(seen) == last
+
+        await leave(agent, session, queue, stop)
+
+        taken = [item for item in await session.get_items() if item == _user(FOLLOW_UP)]
+        assert len(taken) + len(queue.take_pending_input()) == 1
+
+
 class TestReach:
     async def test_an_agent_handed_off_to_takes_from_the_queue(self, run, queue, session):
         specialist = Agent(
@@ -385,13 +649,13 @@ class TestReach:
         )
 
         await run(
-            agent, session, queue, _once("message_output", lambda: queue.add_input("And Rome?"))
+            agent, session, queue, _once("message_output", lambda: queue.add_input(FOLLOW_UP))
         )
 
         assert await session.get_items() == [
             _user(QUESTION),
             _assistant(PARIS),
-            _user("And Rome?"),
+            _user(FOLLOW_UP),
             _assistant(ROME),
         ]
 
@@ -412,23 +676,6 @@ class TestReach:
 
         assert len(sub_model.calls) == 1
         assert agent.model.last_call.input[-1] == _user(CORRECTION)
-
-    async def test_a_consumer_that_stops_reading_keeps_what_the_run_took(self, queue, session):
-        agent = _agent([assistant_message(PARIS)], _unfinished(_text(PARTIAL)))
-        react = _once("message_output", lambda: queue.add_input("And Rome?"))
-        stream = chat_streamed(QUESTION, agent=agent, session=session, input_queue=queue)
-
-        async for event in stream:
-            react(event)
-            if event == {"event": "text_delta", "data": {"delta": PARTIAL}}:
-                break
-        await stream.aclose()
-
-        assert await session.get_items() == [
-            _user(QUESTION),
-            _assistant(PARIS),
-            _user("And Rome?"),
-        ]
 
     @pytest.mark.parametrize("fallback_on_overflow", [False, True])
     async def test_a_run_that_is_not_streamed_refuses_a_queue(

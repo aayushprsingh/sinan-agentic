@@ -43,7 +43,7 @@ from ..session import AgentSession, ConversationHistory
 from ..utils.turn_budget_context import set_turn_budget
 from .capabilities import Capability
 from .code_interpreter import request_code_interpreter_outputs
-from .live_input import PartialOutput, live_input_messages
+from .live_input import PartialOutput, settle_live_input
 from .model_retry import build_model_retry_settings
 from .model_settings import (
     PROMPT_CACHE_KEY_FIELD,
@@ -763,7 +763,9 @@ class BaseAgentRunner:
         taken after an answer starts another one, so ``message_output`` can close
         several answers; ``answer`` and the returned value carry the last. The
         messages the run took and the answers they followed are added to the
-        session, whether or not the run then fails.
+        session, whether or not the run then fails. When ``on_event`` raises or
+        this call is cancelled, a run that has a queue is cancelled too, and has
+        given the queue back by the time the error reaches the caller.
 
         A failed run raises, and delivers no event of its own. Which part of it
         raised is kept as ``self.last_failure_stage``, a ``RunFailureStage``, or
@@ -868,7 +870,8 @@ class BaseAgentRunner:
             self.last_failure_stage = streamed_failure_stage(result)
             raise
         finally:
-            await session.add_items(live_input_messages(result))
+            if input_queue is not None:
+                await settle_live_input(result, session, agent)
 
         response = result.final_output
         await session.add_items([{"role": "assistant", "content": response}])
