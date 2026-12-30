@@ -11,13 +11,13 @@ are pinned here, on the real SDK loop and through both streaming paths:
   saved by the path itself, and so does the answer before one that was rejected.
 
 A run also owns its queue until it ends, so a reader that stops early has to end it.
-``chat_streamed()`` ends a run without a queue as well, and that is pinned here beside it.
+A run without a queue ends with its reader as well, and that is pinned here beside it.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -160,34 +160,39 @@ def _runner() -> BaseAgentRunner:
         return BaseAgentRunner()
 
 
+async def _execute(agent: Agent, session: AgentSession, on_event: React, **kwargs: Any) -> None:
+    """Stream a turn of *agent* through ``execute()``."""
+    runner = _runner()
+
+    async def create_agent(**_: Any) -> Agent:
+        return agent
+
+    with patch.object(runner, "create_agent", create_agent):
+        await runner.execute(
+            AGENT_NAME,
+            context=None,
+            session=session,
+            streaming=True,
+            on_event=on_event,
+            input_text=QUESTION,
+            **kwargs,
+        )
+
+
 async def _through_runner(
     agent: Agent, session: AgentSession, queue: RunInputQueue, react: React, **kwargs: Any
 ) -> list[Event]:
     """Run through ``execute()``; a raised error is reported as chat reports it."""
-    runner = _runner()
     events: list[Event] = []
 
     def on_event(event: Event) -> None:
         events.append(event)
         react(event)
 
-    async def create_agent(**_: Any) -> Agent:
-        return agent
-
-    with patch.object(runner, "create_agent", create_agent):
-        try:
-            await runner.execute(
-                AGENT_NAME,
-                context=None,
-                session=session,
-                streaming=True,
-                on_event=on_event,
-                input_text=QUESTION,
-                input_queue=queue,
-                **kwargs,
-            )
-        except Exception as error:
-            events.append({"event": "error", "data": {"error": str(error)}})
+    try:
+        await _execute(agent, session, on_event, input_queue=queue, **kwargs)
+    except Exception as error:
+        events.append({"event": "error", "data": {"error": str(error)}})
     return events
 
 
@@ -644,7 +649,8 @@ class TestAReaderThatStopsEarly:
         assert len(taken) + len(queue.take_pending_input()) == 1
 
 
-async def _close_chat(stream: AsyncGenerator[Event, None], tool_started: asyncio.Event) -> None:
+async def _close_chat(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
+    stream = chat_streamed(QUESTION, agent=agent, session=session)
     async for event in stream:
         if event["event"] == "tool_call":
             await tool_started.wait()
@@ -652,9 +658,9 @@ async def _close_chat(stream: AsyncGenerator[Event, None], tool_started: asyncio
     await stream.aclose()
 
 
-async def _cancel_chat(stream: AsyncGenerator[Event, None], tool_started: asyncio.Event) -> None:
+async def _cancel_chat(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
     async def read() -> None:
-        async for _ in stream:
+        async for _ in chat_streamed(QUESTION, agent=agent, session=session):
             pass
 
     task = asyncio.create_task(read())
@@ -662,8 +668,35 @@ async def _cancel_chat(stream: AsyncGenerator[Event, None], tool_started: asynci
     await _cancel_until_done(task)
 
 
-@pytest.mark.parametrize("leave", [_close_chat, _cancel_chat], ids=["closed", "cancelled"])
-async def test_a_chat_without_a_queue_ends_with_its_reader_too(session, leave):
+async def _raise_on_event(agent: Agent, session: AgentSession, _: asyncio.Event) -> None:
+    """Raise as the tool call is announced, which is before the SDK starts the tool."""
+    gone = _ReaderGoneError()
+
+    def on_event(event: Event) -> None:
+        if event["event"] == "tool_call":
+            raise gone
+
+    with pytest.raises(_ReaderGoneError) as raised:
+        await _execute(agent, session, on_event)
+    assert raised.value is gone
+
+
+async def _cancel_runner(agent: Agent, session: AgentSession, tool_started: asyncio.Event) -> None:
+    task = asyncio.create_task(_execute(agent, session, lambda event: None))
+    await tool_started.wait()
+    await _cancel_until_done(task)
+
+
+@pytest.mark.parametrize(
+    ("leave", "tool_outcome"),
+    [
+        pytest.param(_close_chat, ["cancelled"], id="chat_closed"),
+        pytest.param(_cancel_chat, ["cancelled"], id="chat_cancelled"),
+        pytest.param(_raise_on_event, [], id="on_event_raises"),
+        pytest.param(_cancel_runner, ["cancelled"], id="runner_cancelled"),
+    ],
+)
+async def test_a_run_without_a_queue_ends_with_its_reader_too(session, leave, tool_outcome):
     started, release = asyncio.Event(), asyncio.Event()
     outcome: list[str] = []
 
@@ -684,12 +717,13 @@ async def test_a_chat_without_a_queue_ends_with_its_reader_too(session, leave):
         tools=[lookup],
     )
 
-    await leave(chat_streamed(QUESTION, agent=agent, session=session), started)
+    await leave(agent, session, started)
 
-    assert outcome == ["cancelled"]
+    assert outcome == tool_outcome
     release.set()
     for _ in range(20):
         await asyncio.sleep(0)
+    assert outcome == tool_outcome
     assert len(agent.model.calls) == 1
     assert await session.get_items() == [_user(QUESTION)]
 

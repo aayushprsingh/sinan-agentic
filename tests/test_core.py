@@ -465,6 +465,7 @@ class TestExecuteStreaming:
             yield
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         with (
             patch.object(runner, "create_agent", new_callable=AsyncMock, return_value=Mock()),
@@ -493,6 +494,7 @@ class TestThePromptCacheKeyReachesEveryModelCall:
             yield
 
         result.stream_events = stream_events
+        result.run_loop_task = None
         return result
 
     @classmethod
@@ -619,6 +621,7 @@ class TestStreamedRunsReportTheProvidersCachedTokens:
             yield
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         with (
             patch.object(runner, "create_agent", new_callable=AsyncMock, return_value=Mock()),
@@ -724,6 +727,7 @@ class TestStreamedAnswerOwnsItsUsageRecord:
             yield
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         with (
             patch.object(runner, "create_agent", new_callable=AsyncMock, return_value=Mock()),
@@ -803,6 +807,7 @@ class TestStreamedAnswerOwnsItsToolList:
             yield tool_event
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         def _on_event(event):
             events.append(event)
@@ -858,6 +863,7 @@ class TestStreamedReasoningEvents:
                 yield raw
 
         mock_result.stream_events = mock_stream_events
+        mock_result.run_loop_task = None
 
         with (
             patch.object(runner, "create_agent", new_callable=AsyncMock, return_value=Mock()),
@@ -2458,7 +2464,12 @@ class TestInvalidOutputRecoveryWiring:
             return
             yield
 
-        stream = Mock(final_output="ok", raw_responses=[], stream_events=stream_events)
+        stream = Mock(
+            final_output="ok",
+            raw_responses=[],
+            stream_events=stream_events,
+            run_loop_task=None,
+        )
 
         with patch(
             "sinan_agentic_core.core.base_runner.Runner.run_streamed", return_value=stream
@@ -2886,6 +2897,7 @@ class TestToolOutputTrimWiring:
             yield
 
         stream.stream_events = no_events
+        stream.run_loop_task = None
 
         with patch(
             "sinan_agentic_core.core.base_runner.Runner.run_streamed", return_value=stream
@@ -3041,6 +3053,7 @@ class TestPerRunEffortAndVerbosity:
             yield
 
         result.stream_events = stream_events
+        result.run_loop_task = None
         return result
 
     @classmethod

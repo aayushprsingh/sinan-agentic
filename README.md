@@ -102,7 +102,7 @@ async for event in chat_streamed("What's the weather?", "weather_assistant", ses
         print(f"\nTools used: {event['data']['tools_called']}")
 ```
 
-A `chat_streamed()` run does not outlive its reader. If you close the stream early, or if the task waiting on it is cancelled, the agent makes no further model or tool call, and its answer is not recorded. An async tool call in progress is cancelled, so do not rely on a tool finishing after the user has left. A synchronous tool, or one that ignores cancellation, finishes the call in progress on its own, and its result is dropped. Closing waits for the run to end. If you leave the loop with `break`, call `aclose()` on the generator to end the run at once.
+A run started by `chat_streamed()` or `BaseAgentRunner.execute(streaming=True)` does not outlive its reader. If you close the stream early, if your `on_event` callback raises, or if the task waiting on the run is cancelled, the agent makes no further model or tool call, and its answer is not recorded. An async tool call in progress is cancelled, so do not rely on a tool finishing after the user has left. A synchronous tool, or one that ignores cancellation, finishes the call in progress on its own, and its result is dropped. Closing waits for the run to end, and so does `execute()` before it raises the callback's error to its caller. If you leave a `chat_streamed()` loop with `break`, call `aclose()` on the generator to end the run at once. A callback that raises on the `answer` event comes too late to stop anything: the run has ended and its answer is saved.
 
 ### Streaming the model's reasoning
 
@@ -199,7 +199,7 @@ async for event in chat_streamed("Weather in Paris?", "weather_assistant", sessi
 
 The session records the messages the run took and the answers they followed, in order, even when the run then fails. Withdrawn text is never recorded. A message the run did not take, because it came too late, the turn limit was reached or an input guardrail rejected it, stays in the queue. Once the stream has ended, `queue.take_pending_input()` returns those messages, for example to start the next turn with them. A rejected message ends the turn with an `error` event, and the answer given just before it is still recorded.
 
-A run with a queue does not outlive its reader on either path: with `execute()`, it ends if `on_event` raises or if the task is cancelled. The session then keeps the messages the run had taken, the queue gives back the others, and an answer that no taken message followed is not recorded. If you leave a `chat_streamed()` loop with `break`, call `aclose()` on the generator before you read the queue.
+When the reader of a run with a queue leaves early, the session keeps the messages the run had taken, the queue gives back the others, and an answer that no taken message followed is not recorded. If you leave a `chat_streamed()` loop with `break`, call `aclose()` on the generator before you read the queue.
 
 The queue belongs to the run: an agent handed off to takes from it, and a sub-agent called as a tool does not. `chat()` and `chat_with_hooks()` take no queue, and `execute()` without `streaming=True` refuses one with a `ValueError`. If you drive `Runner` yourself, `build_run_config(agent, input_queue=queue)` adds it to the agent's other run settings.
 
