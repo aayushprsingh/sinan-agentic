@@ -173,6 +173,7 @@ def _streamed_result(item: ToolCallItem) -> Mock:
     result.final_output = "answer"
     result.raw_responses = []
     result.stream_events = stream_events
+    result.run_loop_task = None
     return result
 
 
