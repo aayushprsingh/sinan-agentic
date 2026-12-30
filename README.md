@@ -677,18 +677,19 @@ tools:
 ```
 
 ```python
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
 from sinan_agentic_core import register_tool, load_tool_catalog, get_tool_registry
 
-# Decorator is minimal - just links function to name
+# Decorator is minimal - just links function to name.
+# The SDK recognizes the run context by its type, so the model is never asked for ctx.
 @register_tool(name="search_database")
 @function_tool
-async def search_database(ctx, query: str, search_type: str = "keyword") -> str:
+async def search_database(ctx: RunContextWrapper, query: str, search_type: str = "keyword") -> str:
     ...
 
 @register_tool(name="read_record")
 @function_tool
-async def read_record(ctx, uuid: str) -> str:
+async def read_record(ctx: RunContextWrapper, uuid: str) -> str:
     ...
 
 # At startup: load YAML and enrich the registry

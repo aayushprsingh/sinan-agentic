@@ -4,26 +4,18 @@ import pytest
 from agents import Agent, FunctionTool
 
 from sinan_agentic_core import create_agent_from_registry
-from tests.examples.conftest import REPO_ROOT, isolate_registries, run_tool_call
+from tests.examples.conftest import isolate_registries, readme_example, run_tool_call
 
-SECTION_HEADING = "### 1. Register a tool and an agent\n"
+SECTION_HEADING = "### 1. Register a tool and an agent"
 AGENT_NAME = "weather_assistant"
 TOOL_NAME = "get_weather"
-
-
-def _quick_start_example() -> str:
-    """The first Python block under the README's "Register a tool and an agent" heading."""
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    _, section = readme.split(SECTION_HEADING, 1)
-    _, block = section.split("```python\n", 1)
-    return block.split("```", 1)[0]
 
 
 @pytest.fixture
 def agent(monkeypatch: pytest.MonkeyPatch) -> Agent:
     """The agent the example registers, executed exactly as it is published."""
     isolate_registries(monkeypatch)
-    exec(_quick_start_example(), {})
+    exec(readme_example(SECTION_HEADING), {})
     return create_agent_from_registry(AGENT_NAME)
 
 
