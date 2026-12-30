@@ -40,6 +40,14 @@ def load_example(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     return module
 
 
+def readme_example(heading: str, language: str = "python") -> str:
+    """The first *language* block published under the README's *heading* line."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    _, section = readme.split(f"\n{heading}\n", 1)
+    _, block = section.split(f"```{language}\n", 1)
+    return block.split("```", 1)[0]
+
+
 def record_runs(
     example: ModuleType, monkeypatch: pytest.MonkeyPatch, final_output: str
 ) -> list[Agent[Any]]:
