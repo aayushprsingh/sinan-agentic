@@ -264,15 +264,25 @@ def register_guardrail(
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Decorator to register a guardrail.
 
+    An input guardrail takes the run context, the agent and the input, which is a
+    list of messages with the newest last.
+
     Usage:
+        from agents import GuardrailFunctionOutput, input_guardrail
+        from sinan_agentic_core import GuardrailCategory, register_guardrail
+
         @register_guardrail(
-            name="validate_cypher_syntax",
-            description="Validate Cypher query syntax",
+            name="block_empty_query",
+            description="Reject empty user queries",
             category=GuardrailCategory.INPUT,
         )
         @input_guardrail
-        async def validate_cypher_syntax(ctx, value):
-            ...
+        async def block_empty_query(ctx, agent, agent_input):
+            newest = agent_input[-1]
+            return GuardrailFunctionOutput(
+                output_info=None,
+                tripwire_triggered=not str(newest["content"]).strip(),
+            )
 
     Tool-input guardrails run before the tool executes, so a rejected call
     never reaches the tool or a human approver:
