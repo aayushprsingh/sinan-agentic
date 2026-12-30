@@ -67,7 +67,12 @@ from .run_config import (
     build_model_input_filter,
     tool_input_pre_approval,
 )
-from .run_errors import FALLBACK_RECOVERABLE_KINDS, classify_run_error
+from .run_errors import (
+    FALLBACK_RECOVERABLE_KINDS,
+    RunFailureStage,
+    classify_run_error,
+    streamed_failure_stage,
+)
 from .stream_preview import tool_output_preview
 from .tool_call_events import tool_call_name, tool_call_stream_events
 from .tool_error_recovery import ToolErrorRecovery, build_tool_error_recovery
@@ -123,6 +128,13 @@ class BaseAgentRunner:
         # from scratch by every run, and empty unless the agent asked for a
         # summary — a declared ``reasoning_summary`` or ``model_settings``.
         self.last_reasoning: list[str] = []
+
+        # Which part of the last run raised, when that run was streamed and the
+        # SDK could tell. The runner raises instead of returning a payload, and
+        # the exception alone does not say whether a guardrail or the model
+        # raised it. Cleared when a run starts, so it never describes an
+        # earlier failure.
+        self.last_failure_stage: RunFailureStage | None = None
 
         self.tool_map = self.tool_registry.get_all_functions()
 
@@ -336,6 +348,7 @@ class BaseAgentRunner:
         Returns:
             Agent's final_output (dataclass, dict, or string)
         """
+        self.last_failure_stage = None
         agent_def = self._get_agent_definition(agent_name)
 
         # A boolean is a declaration, not a capability — translate it the way the
@@ -723,6 +736,10 @@ class BaseAgentRunner:
         ``tools_called`` list the same way — copied out of the accumulator this
         run appends to, so the event stays a fixed record of what ran. Only the
         container is copied; the entries are plain tool names.
+
+        A failed run raises, and delivers no event of its own. Which part of it
+        raised is kept as ``self.last_failure_stage``, a ``RunFailureStage``, or
+        ``None`` when the error came from neither a model call nor a guardrail.
         """
         capabilities = capabilities or []
         agent_def = self._get_agent_definition(agent_name)
@@ -767,53 +784,57 @@ class BaseAgentRunner:
         tools_called: list[str] = []
         reasoning_said: list[str] = []
 
-        async for event in result.stream_events():
-            if event.type == "raw_response_event":
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    if on_event and event.data.delta:
-                        on_event({"event": "text_delta", "data": {"delta": event.data.delta}})
-                else:
-                    reasoning = reasoning_stream_event(event.data)
-                    if on_event and reasoning:
-                        on_event(reasoning)
+        try:
+            async for event in result.stream_events():
+                if event.type == "raw_response_event":
+                    if isinstance(event.data, ResponseTextDeltaEvent):
+                        if on_event and event.data.delta:
+                            on_event({"event": "text_delta", "data": {"delta": event.data.delta}})
+                    else:
+                        reasoning = reasoning_stream_event(event.data)
+                        if on_event and reasoning:
+                            on_event(reasoning)
 
-            elif event.type == "run_item_stream_event":
-                item = event.item
-                if item.type == "tool_call_item":
-                    tools_called.append(tool_call_name(item))
-                    if on_event:
-                        for tool_event in tool_call_stream_events(item):
-                            on_event(tool_event)
-                elif item.type == "tool_call_output_item":
+                elif event.type == "run_item_stream_event":
+                    item = event.item
+                    if item.type == "tool_call_item":
+                        tools_called.append(tool_call_name(item))
+                        if on_event:
+                            for tool_event in tool_call_stream_events(item):
+                                on_event(tool_event)
+                    elif item.type == "tool_call_output_item":
+                        if on_event:
+                            on_event(
+                                {
+                                    "event": "tool_output",
+                                    "data": {"output": tool_output_preview(item.output)},
+                                }
+                            )
+                    elif item.type == "message_output_item":
+                        if on_event:
+                            on_event(
+                                {
+                                    "event": "message_output",
+                                    "data": {"text": ItemHelpers.text_message_output(item)},
+                                }
+                            )
+                    elif item.type == "reasoning_item":
+                        summary = reasoning_summary_texts(item)
+                        reasoning_said.extend(summary)
+                        if on_event and summary:
+                            on_event(reasoning_event(summary))
+
+                elif event.type == "agent_updated_stream_event":
                     if on_event:
                         on_event(
                             {
-                                "event": "tool_output",
-                                "data": {"output": tool_output_preview(item.output)},
+                                "event": "agent_updated",
+                                "data": {"agent": event.new_agent.name},
                             }
                         )
-                elif item.type == "message_output_item":
-                    if on_event:
-                        on_event(
-                            {
-                                "event": "message_output",
-                                "data": {"text": ItemHelpers.text_message_output(item)},
-                            }
-                        )
-                elif item.type == "reasoning_item":
-                    summary = reasoning_summary_texts(item)
-                    reasoning_said.extend(summary)
-                    if on_event and summary:
-                        on_event(reasoning_event(summary))
-
-            elif event.type == "agent_updated_stream_event":
-                if on_event:
-                    on_event(
-                        {
-                            "event": "agent_updated",
-                            "data": {"agent": event.new_agent.name},
-                        }
-                    )
+        except Exception:
+            self.last_failure_stage = streamed_failure_stage(result)
+            raise
 
         response = result.final_output
         await session.add_items([{"role": "assistant", "content": response}])
@@ -867,6 +888,7 @@ class BaseAgentRunner:
             Dict with ``output`` (agent's structured output) and ``usage``
             (token usage dict).
         """
+        self.last_failure_stage = None
         agent_def = self._get_agent_definition(agent_name)
         agent = await self.create_agent(
             agent_name=agent_name,

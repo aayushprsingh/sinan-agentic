@@ -175,6 +175,32 @@ async for event in chat_streamed("What's the weather?", "weather_assistant", ses
 
 `error_kind` is a `RunErrorKind` value — `max_turns`, `context_overflow`, `model_refusal`, `model_behavior`, `input_guardrail_tripwire`, `output_guardrail_tripwire`, or `unknown` — carried as a plain string so the payload stays JSON-serializable. `RunErrorKind` is a `str` enum, so a comparison against either the member or its value works. Branch on it to decide whether a retry is worth attempting; an API layer that matched the message text instead would break the next time upstream rewords it.
 
+The kind says what went wrong, not where. A guardrail that times out and a model call that times out can raise the same exception, so `chat_streamed()` also reports `failure_stage`, a `RunFailureStage` value naming the part of the run that raised:
+
+| `failure_stage` | The error came from |
+|---|---|
+| `model` | A model call that failed, such as a timeout or a provider error |
+| `input_guardrail` | An input guardrail, whether it rejected the request or failed while checking it |
+| `output_guardrail` | An output guardrail, on the same terms |
+| left out | Anywhere else: a tool, a hook, the session, the turn limit, or an answer the run could not use, such as a refusal |
+
+```python
+# The guardrail's own lookup timed out; the model did nothing wrong.
+# {"error": "lookup timed out", "error_kind": "unknown", "failure_stage": "input_guardrail"}
+```
+
+Only a streamed run records its stage, so `chat()`, `chat_with_hooks()` and `run_workflow()` never report one. `BaseAgentRunner.execute(streaming=True)` raises the error instead of returning it, and leaves the stage on `runner.last_failure_stage`:
+
+```python
+from sinan_agentic_core import RunFailureStage
+
+try:
+    await runner.execute("weather_assistant", context, session, streaming=True)
+except Exception:
+    if runner.last_failure_stage is RunFailureStage.INPUT_GUARDRAIL:
+        ...
+```
+
 When a guardrail stops the run, the report carries a `guardrail` entry as well. The SDK's message names the guardrail's *class*, which is `InputGuardrail` for every input guardrail an agent declares, so the message alone never says which check rejected the request. The entry names the guardrail as it was registered — the name `agents.yaml` writes — and lists every guardrail that finished before the run stopped.
 
 ```python
@@ -188,7 +214,7 @@ result = await chat("My card number is ...", "weather_assistant", session)
 #  "session_id": "..."}
 ```
 
-All three chat functions and `run_workflow()` report the same set. Neither tripwire kind is retryable: a guardrail is a declared check saying no, so a second call that reaches a different answer has defeated it rather than recovered from a limit.
+All three chat functions and `run_workflow()` report the same set of guardrails. Neither tripwire kind is retryable: a guardrail is a declared check saying no, so a second call that reaches a different answer has defeated it rather than recovered from a limit.
 
 ## Token Usage Tracking
 

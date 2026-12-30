@@ -35,6 +35,10 @@ carries a ``guardrail`` entry too, naming the check that stopped the run and
 listing every guardrail that finished; all three functions report the same set,
 which openai-agents populates uniformly from 0.19.2 on.
 
+``chat_streamed()`` also reports *where* a run failed, as ``failure_stage``
+beside ``error_kind``. A timeout raised by a guardrail and one raised by the
+model are the same exception, and only a streamed run records which it was.
+
 Each function accepts either ``agent_name`` (resolved via the registry)
 or a pre-built ``agent`` instance.  Use the latter when you need
 features that ``create_agent_from_registry`` does not support, such as
@@ -59,7 +63,7 @@ import logging
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from agents import Agent, ItemHelpers, Runner
+from agents import Agent, ItemHelpers, Runner, RunResultStreaming
 from openai.types.responses import ResponseTextDeltaEvent
 
 from ..core.code_interpreter import request_code_interpreter_outputs
@@ -77,7 +81,7 @@ from ..core.reasoning import (
     run_reasoning_texts,
 )
 from ..core.run_config import build_run_config
-from ..core.run_errors import run_error_payload
+from ..core.run_errors import run_error_payload, streamed_failure_stage
 from ..core.stream_preview import tool_output_preview
 from ..core.tool_call_events import tool_call_name, tool_call_stream_events
 from ..core.usage import aggregate_usage
@@ -397,11 +401,15 @@ async def chat_streamed(
             {"event": "message_output",  "data": {"text": "..."}}
             {"event": "agent_updated",   "data": {"agent": "..."}}
             {"event": "answer",          "data": {"response": "...", "tools_called": [...]}}
-            {"event": "error",           "data": {"error": "...", "error_kind": "..."}}
+            {"event": "error",
+             "data": {"error": "...", "error_kind": "...", "failure_stage": "..."}}
 
         ``error_kind`` is a ``RunErrorKind`` value naming why the run failed; a
         guardrail tripwire adds a ``guardrail`` entry naming the check that
-        rejected the run.
+        rejected the run. ``failure_stage`` is a ``RunFailureStage`` value naming
+        which part of the run raised — ``model``, ``input_guardrail`` or
+        ``output_guardrail`` — and is left out when the error came from anywhere
+        else, such as a tool, the session or an answer the run could not use.
 
         The ``answer`` payload owns its ``tools_called`` list: it is copied out
         of the accumulator this run appends to rather than aliased to it, so the
@@ -434,6 +442,7 @@ async def chat_streamed(
     """
     if session is None:
         raise ValueError("'session' is required")
+    result: RunResultStreaming | None = None
     try:
         resolved = _resolve_agent(
             agent, agent_name, model_override, prompt_cache_key, effort, verbosity
@@ -510,6 +519,6 @@ async def chat_streamed(
             },
         }
     except Exception as e:
-        payload = run_error_payload(e)
+        payload = run_error_payload(e, streamed_failure_stage(result))
         logger.error("Streaming error (%s): %s", payload["error_kind"], e, exc_info=True)
         yield {"event": "error", "data": payload}

@@ -13,6 +13,7 @@ This module contains fundamental components for agent execution:
 - ToolOutputTrimConfig: Declarative opt-in trimming of oversized tool outputs
 - TurnBudgetConfig: Declarative opt-in soft turn budget for one agent
 - RunErrorKind / classify_run_error: Typed classification of agent-run failures
+- RunFailureStage: Which part of a streamed run raised its failure
 """
 
 from .base_runner import BaseAgentRunner
@@ -21,7 +22,7 @@ from .errors import structured_tool_error
 from .model_retry import ModelRetryConfig, RetryBackoffConfig, RetryTrigger
 from .output_recovery import build_error_handlers, recover_invalid_final_output
 from .run_config import build_run_config
-from .run_errors import RunErrorKind, classify_run_error
+from .run_errors import RunErrorKind, RunFailureStage, classify_run_error
 from .tool_error_recovery import ToolErrorRecovery
 from .tool_output_trim import ToolOutputTrimConfig
 from .tool_tracer import ToolTracer
@@ -38,6 +39,7 @@ __all__ = [
     "RetryBackoffConfig",
     "RetryTrigger",
     "RunErrorKind",
+    "RunFailureStage",
     "structured_tool_error",
     "ToolErrorRecovery",
     "ToolOutputTrimConfig",
