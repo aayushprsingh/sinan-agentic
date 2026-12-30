@@ -73,13 +73,14 @@ class ToolCallLogger(Capability):
 # =============================================================================
 
 
+# The SDK recognizes the run context by its type, so the model is never asked for ctx
 @register_tool(
     name="get_current_time",
     description="Get the current date and time",
     category="utility",
 )
 @function_tool
-async def get_current_time(ctx) -> dict:
+async def get_current_time(ctx: RunContextWrapper) -> dict:
     """Return the current time in ISO format."""
     return {"current_time": datetime.now().isoformat(), "timezone": "local"}
 

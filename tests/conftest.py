@@ -1,6 +1,8 @@
 """Shared fixtures and helpers for sinan_agentic_core tests."""
 
-from collections.abc import Iterator, Sequence
+import inspect
+import textwrap
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import fields
 from types import UnionType
@@ -58,6 +60,20 @@ from sinan_agentic_core.session.agent_session import AgentSession, ConversationH
 PROVIDER_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 
 StatusErrorT = TypeVar("StatusErrorT", bound=APIStatusError)
+
+
+def docstring_example(function: Callable[..., Any], lead_in: str) -> str:
+    """The code published under the *lead_in* line of *function*'s docstring.
+
+    It is the indented block below that line, up to the next line of prose.
+    """
+    _, published = (inspect.getdoc(function) or "").split(f"{lead_in}\n", 1)
+    block: list[str] = []
+    for line in published.splitlines():
+        if line and not line.startswith(" "):
+            break
+        block.append(line)
+    return textwrap.dedent("\n".join(block))
 
 
 def make_provider_status_error(

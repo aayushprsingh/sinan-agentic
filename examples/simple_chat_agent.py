@@ -13,7 +13,7 @@ from datetime import datetime
 
 # Ensure OpenAI API key is set
 # export OPENAI_API_KEY="your-key"
-from agents import Runner, function_tool
+from agents import RunContextWrapper, Runner, function_tool
 
 from sinan_agentic_core import (
     AgentDefinition,
@@ -28,13 +28,14 @@ from sinan_agentic_core import (
 # =============================================================================
 
 
+# The SDK recognizes the run context by its type, so the model is never asked for ctx
 @register_tool(
     name="get_current_time",
     description="Get the current date and time",
     category="utility",
 )
 @function_tool
-async def get_current_time(ctx) -> dict:
+async def get_current_time(ctx: RunContextWrapper) -> dict:
     """Get the current time in ISO format."""
     return {"success": True, "current_time": datetime.now().isoformat(), "timezone": "local"}
 
@@ -45,7 +46,7 @@ async def get_current_time(ctx) -> dict:
     category="utility",
 )
 @function_tool
-async def calculate(ctx, expression: str) -> dict:
+async def calculate(ctx: RunContextWrapper, expression: str) -> dict:
     """Safely evaluate a math expression.
 
     Args:

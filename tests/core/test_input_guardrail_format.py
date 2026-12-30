@@ -15,8 +15,6 @@ every path that starts an agent and read back what the guardrail was handed.
 
 from __future__ import annotations
 
-import inspect
-import textwrap
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
@@ -43,7 +41,7 @@ from sinan_agentic_core.registry.guardrail_registry import (
 )
 from sinan_agentic_core.registry.tool_registry import ToolRegistry
 from sinan_agentic_core.services.chat import chat, chat_streamed, chat_with_hooks
-from tests.conftest import scripted_run
+from tests.conftest import docstring_example, scripted_run
 
 GUARDED_AGENT = "guarded"
 PARENT_AGENT = "assistant"
@@ -222,20 +220,6 @@ class TestThroughTheFactory:
         assert received == [AS_MESSAGES]
 
 
-def _docstring_input_example() -> str:
-    """The input guardrail example of the ``register_guardrail`` docstring.
-
-    It is the indented block under ``Usage:``, up to the next line of prose.
-    """
-    _, usage = (inspect.getdoc(register_guardrail) or "").split("Usage:\n", 1)
-    block: list[str] = []
-    for line in usage.splitlines():
-        if line and not line.startswith(" "):
-            break
-        block.append(line)
-    return textwrap.dedent("\n".join(block))
-
-
 class TestTheDocstringExample:
     """The example an editor shows for ``register_guardrail`` runs when copied."""
 
@@ -246,7 +230,7 @@ class TestTheDocstringExample:
         monkeypatch.setattr(
             "sinan_agentic_core.registry.guardrail_registry._global_registry", registry
         )
-        exec(_docstring_input_example(), {})
+        exec(docstring_example(register_guardrail, "Usage:"), {})
 
         guardrails = registry.resolve(registry.list_names()).input_guardrails
         assert len(guardrails) == 1
