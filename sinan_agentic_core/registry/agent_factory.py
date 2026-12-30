@@ -70,12 +70,15 @@ def create_agent_from_registry(
     NOTE: run-level settings are not wired here — they belong to the run, not
     the agent, so a caller driving ``Runner`` themselves passes them in.
     ``build_run_config(agent)`` carries them — its own docstring is where the
-    set is enumerated. Two are worth naming here because they are silent when
+    set is enumerated. Three are worth naming here because they are silent when
     missed. The ``pre_approval_tool_input_guardrails`` setting: declared
     tool-input guardrails still run before their tool executes, but without it
     they run after the SDK emits a pending human-approval interruption rather
     than before it (``openai-agents`` 0.20.0,
-    ``agents.run_internal.tool_execution``). And a declared
+    ``agents.run_internal.tool_execution``). The ``input_guardrail_input_format``
+    setting: without it a declared input guardrail receives a plain string
+    whenever the run is started on one, instead of the list of messages it
+    receives everywhere else. And a declared
     ``tool_output_trim``, which it reads off the definition registered under
     the agent's name, since the SDK installs the trimming filter through
     ``RunConfig`` and there is no slot for it on the agent. A caller running
@@ -175,8 +178,8 @@ def _wrap_sub_agent(sub_agent: AgentDefinition) -> Tool:
 
     The sub-agent runs on the arguments :func:`sub_agent_tool_kwargs` reads off
     its definition and on the run config :func:`build_run_config` derives for
-    it, so its own tool-input guardrails and tool-output trimming apply inside
-    the call.
+    it, so its own guardrails and tool-output trimming apply inside the call.
+    A sub-agent that has a run config runs on it in place of its parent's.
     """
     as_tool_kwargs = sub_agent_tool_kwargs(sub_agent)
     tool_agent = create_agent_from_registry(sub_agent.name)

@@ -9,10 +9,13 @@ from unittest.mock import patch
 import pytest
 from agents import (
     Agent,
+    GuardrailFunctionOutput,
     RunContextWrapper,
     ToolGuardrailFunctionOutput,
     WebSearchTool,
     function_tool,
+    input_guardrail,
+    output_guardrail,
     tool_input_guardrail,
 )
 from agents.extensions import ToolOutputTrimmer
@@ -62,6 +65,16 @@ def guard():
         return ToolGuardrailFunctionOutput()
 
     return block_nothing
+
+
+@input_guardrail
+def accepts_input(ctx, agent, agent_input):
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
+
+
+@output_guardrail
+def accepts_output(ctx, agent, agent_output):
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=False)
 
 
 def _guarded(tool, guardrail):
@@ -121,12 +134,41 @@ class TestBuildRunConfig:
         assert run_config is not None
         assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
 
+    def test_input_guardrails_receive_messages(self):
+        agent = Agent(name="a", input_guardrails=[accepts_input])
+
+        run_config = build_run_config(agent)
+
+        assert run_config is not None
+        assert run_config.input_guardrail_input_format == "input_items"
+        assert run_config.tool_execution is None
+
+    def test_an_output_guardrail_alone_gets_no_run_config(self):
+        """It reads the answer, not the input, so the input format is not its concern."""
+        assert build_run_config(Agent(name="a", output_guardrails=[accepts_output])) is None
+
+    def test_the_input_format_composes_with_the_other_settings(
+        self, trim_registry, echo_tool, guard
+    ):
+        agent = Agent(
+            name="trimming_agent",
+            tools=[_guarded(echo_tool, guard)],
+            input_guardrails=[accepts_input],
+        )
+
+        run_config = build_run_config(agent)
+
+        assert run_config.input_guardrail_input_format == "input_items"
+        assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
+        assert run_config.call_model_input_filter.max_output_chars == 4000
+
     def test_only_tool_execution_is_set(self, echo_tool, guard):
         agent = Agent(name="a", tools=[_guarded(echo_tool, guard)])
 
         run_config = build_run_config(agent)
 
         assert run_config.call_model_input_filter is None
+        assert run_config.input_guardrail_input_format is None
         assert run_config.model is None
 
     def test_capabilities_install_the_steering_filter(self, trim_registry):

@@ -9,7 +9,7 @@ Two kinds of floor live in the manifest and each is checked differently:
 - ``openai-agents`` is this package's own decision — it is pinned to the
   release that carries the SDK feature the framework builds on, so the floor
   is a constant here with the reason next to it.
-- ``openai``, ``pydantic``, and ``mcp`` are shared with the SDK, which
+- ``openai``, ``pydantic``, ``mcp``, and ``httpx2`` are shared with the SDK, which
   constrains them itself. Resolving ``openai-agents`` already forces at least
   the SDK's floor on every consumer, so those are checked against what the
   installed SDK declares rather than against a number copied into this file
@@ -39,14 +39,19 @@ import pytest
 
 SDK_DISTRIBUTION = "openai-agents"
 
-# openai-agents 0.21.1 added ``ModelSettings.timeout``
-# (openai/openai-agents-python#4428), the per-attempt bound the declarative
-# ``model_timeout:`` key translates into. Below this floor the field does not
-# exist, so ``apply_declared_model_settings`` raises while building the agent
-# and every declaring agent fails outright — the one dependency here whose
-# absence is a hard failure rather than a silently reintroduced bug.
+# openai-agents 0.30.0 added ``RunConfig.input_guardrail_input_format``
+# (openai/openai-agents-python#6951), which both run-config builders set for an
+# agent carrying input guardrails so that one registered guardrail reads the
+# same format on every path. Below this floor the field does not exist, so
+# building the run config raises and every such agent fails outright.
 #
-# It subsumes the 0.19.x floors this package reached for before it:
+# It subsumes the 0.21.1 floor, which added ``ModelSettings.timeout`` (#4428),
+# the per-attempt bound the declarative ``model_timeout:`` key translates into.
+# Its absence is a hard failure too: ``apply_declared_model_settings`` raises
+# while building the agent.
+#
+# It also subsumes the 0.19.x floors this package reached for before those, each
+# of which would silently reintroduce a bug instead:
 #
 # openai-agents 0.19.4 defers the non-streamed session save until the output
 # guardrails have run (openai/openai-agents-python#4184), and 0.19.3 established
@@ -102,20 +107,20 @@ SDK_DISTRIBUTION = "openai-agents"
 # ``BaseAgentRunner._execute_streamed()`` hit whenever a caller breaks out of
 # the event loop, and the one the Azure provider's ``api_mode="chat_completions"``
 # default puts every Azure deployment on.
-MIN_OPENAI_AGENTS = (0, 21, 1)
+MIN_OPENAI_AGENTS = (0, 30, 0)
 
 # The dependencies this manifest declares directly that ``openai-agents`` also
 # constrains. ``openai`` backs the ``AsyncOpenAI`` / ``AsyncAzureOpenAI``
 # clients ``llm/factory.py`` builds and the typed ``APIStatusError``
 # ``core/run_errors.py`` classifies; ``pydantic`` types every model crossing a
-# layer boundary; ``mcp`` backs the optional server builder.
-SHARED_WITH_SDK = ("mcp", "openai", "pydantic")
-
-# The two the SDK does not constrain, so their ranges answer to this package
-# alone: ``pyyaml`` parses the agent and tool catalogs, and ``httpx2`` is the
+# layer boundary; ``mcp`` backs the optional server builder; ``httpx2`` is the
 # transport ``openai`` is built on — ``conftest.make_provider_status_error``
 # builds the request/response pair ``APIStatusError`` reads back out of it.
-NOT_SHARED_WITH_SDK = ("httpx2", "pyyaml")
+SHARED_WITH_SDK = ("httpx2", "mcp", "openai", "pydantic")
+
+# The one the SDK does not constrain, so its range answers to this package
+# alone: ``pyyaml`` parses the agent and tool catalogs.
+NOT_SHARED_WITH_SDK = ("pyyaml",)
 
 # Every package whose resolved version the suite must run against, so a green
 # run means "this works on what a consumer gets", not "on whatever the lock
@@ -238,8 +243,8 @@ def _imported_top_level_modules() -> set[str]:
     return modules - set(sys.stdlib_module_names) - FIRST_PARTY_MODULES
 
 
-def test_declared_openai_agents_floor_guarantees_model_timeout_field() -> None:
-    """The manifest floor must not resolve consumers onto an SDK without the field."""
+def test_declared_openai_agents_floor_guarantees_the_sdk_fields() -> None:
+    """The manifest floor must not resolve consumers onto an SDK without the fields."""
     assert _declared_floor(SDK_DISTRIBUTION) >= MIN_OPENAI_AGENTS
 
 

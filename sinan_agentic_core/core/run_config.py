@@ -2,18 +2,19 @@
 
 Some SDK settings belong to the *run*, not the agent: they live on ``RunConfig``
 and are passed to ``Runner.run()`` / ``Runner.run_streamed()``, so building an
-agent is not enough to get them. Tool-input pre-approval and tool-output trimming
-are both of these — an agent can carry tool-input guardrails on its function
-tools, and declare ``tool_output_trim`` in ``agents.yaml``, while the run they
-execute in leaves both behind.
+agent is not enough to get them. Tool-input pre-approval, the format input
+guardrails receive and tool-output trimming are all of these — an agent can carry
+input guardrails, and tool-input guardrails on its function tools, and declare
+``tool_output_trim`` in ``agents.yaml``, while the run they execute in leaves all
+three behind.
 
 ``BaseAgentRunner`` derives its run config from the agent *definition*, which it
 has on every execution branch. Call sites that only hold a built ``Agent`` — the
 chat service, and consumers driving ``Runner`` themselves — resolve the same
 settings here instead, so a pre-built agent runs on the same terms as a
-registry-resolved one. Pre-approval is read off the agent's own tools; trimming
-has no slot on ``Agent``, so it is read off the definition registered under the
-agent's name.
+registry-resolved one. Pre-approval is read off the agent's own tools and the
+input format off its own input guardrails; trimming has no slot on ``Agent``, so
+it is read off the definition registered under the agent's name.
 
 ``RunConfig`` has a single ``call_model_input_filter`` slot and two things want
 it — the declared tool-output trimmer and capability steering — so both
@@ -33,7 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, Final, Literal
 
 from agents import Agent, RunConfig, ToolExecutionConfig
 from agents.extensions import ToolOutputTrimmer
@@ -44,6 +45,14 @@ from ..registry.guardrail_registry import has_tool_input_guardrails
 from .capabilities import Capability, CapabilitySteering, build_capability_steering
 from .tool_output_trim import ToolOutputTrimConfig, build_tool_output_trimmer
 
+# The one format an input guardrail receives the run input in: a list of messages.
+#
+# Left to itself the SDK hands over whatever a non-streamed run was given, so one
+# registered guardrail saw a list on a run with a session or a history and a
+# plain string on a sub-agent called as a tool. A prepared list is never turned
+# back into a string, so messages are the only format every path can share.
+INPUT_GUARDRAIL_INPUT_FORMAT: Final[Literal["input_items"]] = "input_items"
+
 
 def build_run_config(
     agent: Agent,
@@ -53,11 +62,13 @@ def build_run_config(
 
     An agent whose function tools carry tool-input guardrails runs with
     pre-approval on, so a rejected call never reaches a human approver. An agent
-    whose definition declares ``tool_output_trim`` runs with the SDK's
-    tool-output filter, so bulky outputs from older turns shrink before each
-    model call instead of growing the input until the run overflows. A run given
-    capabilities runs with steering, so their fragments reach the model at the
-    tail of the input.
+    carrying input guardrails runs with their input as a list of messages, so a
+    guardrail reads one format whether the run was given a string or a
+    conversation. An agent whose definition declares ``tool_output_trim`` runs
+    with the SDK's tool-output filter, so bulky outputs from older turns shrink
+    before each model call instead of growing the input until the run overflows.
+    A run given capabilities runs with steering, so their fragments reach the
+    model at the tail of the input.
 
     Args:
         agent: A built agent, from the registry factory or assembled by hand.
@@ -74,6 +85,9 @@ def build_run_config(
 
     if _has_tool_input_guardrails(agent):
         config_kwargs["tool_execution"] = tool_input_pre_approval()
+
+    if agent.input_guardrails:
+        config_kwargs["input_guardrail_input_format"] = INPUT_GUARDRAIL_INPUT_FORMAT
 
     model_input_filter = build_model_input_filter(_declared_tool_output_trim(agent), capabilities)
     if model_input_filter is not None:

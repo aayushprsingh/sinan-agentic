@@ -62,7 +62,11 @@ from .reasoning import (
     reasoning_summary_texts,
     run_reasoning_texts,
 )
-from .run_config import build_model_input_filter, tool_input_pre_approval
+from .run_config import (
+    INPUT_GUARDRAIL_INPUT_FORMAT,
+    build_model_input_filter,
+    tool_input_pre_approval,
+)
 from .run_errors import FALLBACK_RECOVERABLE_KINDS, classify_run_error
 from .stream_preview import tool_output_preview
 from .tool_call_events import tool_call_name, tool_call_stream_events
@@ -983,6 +987,10 @@ class BaseAgentRunner:
         guardrails *before* the SDK emits a pending-approval interruption, so a
         rejected call never reaches the tool or a human approver.
 
+        Declaring an input guardrail has the SDK hand it the run input as a list
+        of messages, so it reads the same format on a direct run as on a
+        sub-agent called as a tool.
+
         Declaring ``tool_output_trim`` installs the SDK's tool-output filter,
         which shrinks oversized outputs from older turns before each model call.
 
@@ -1004,6 +1012,9 @@ class BaseAgentRunner:
 
         if self.guardrail_registry.has_category(agent_def.guardrails, GuardrailCategory.TOOL_INPUT):
             config_kwargs["tool_execution"] = tool_input_pre_approval()
+
+        if self.guardrail_registry.has_category(agent_def.guardrails, GuardrailCategory.INPUT):
+            config_kwargs["input_guardrail_input_format"] = INPUT_GUARDRAIL_INPUT_FORMAT
 
         model_input_filter = build_model_input_filter(agent_def.tool_output_trim, capabilities)
         if model_input_filter is not None:

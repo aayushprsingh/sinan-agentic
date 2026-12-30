@@ -41,12 +41,12 @@ classifiers = [
 # ceiling is the major this package is written and tested against; raising it
 # is a deliberate change, made against a suite that runs on the new major.
 dependencies = [
-    "openai-agents>=0.21.1,<0.28",  # OpenAI Agents SDK — >=0.21.1 carries ModelSettings.timeout
+    "openai-agents>=0.30.0,<0.31",  # OpenAI Agents SDK — >=0.30.0 carries RunConfig.input_guardrail_input_format
     # The three ranges below match the ones openai-agents declares for itself.
     # They are shared dependencies: resolving openai-agents already forces them
     # on every consumer, so a wider range here would only describe a combination
     # this package never installs or tests.
-    "openai>=3.0.0,<4",  # Direct AsyncOpenAI / AsyncAzureOpenAI client construction, httpx2-backed
+    "openai>=3.48.0,<4",  # Direct AsyncOpenAI / AsyncAzureOpenAI client construction, httpx2-backed
     "pydantic>=2.12.2,<3",
     "pyyaml>=6.0,<7",
 ]
@@ -76,7 +76,7 @@ dev = [
     # suite imports it directly and cannot rely on reaching it as a transitive:
     # the client swapped HTTP libraries once already. The range matches the one
     # ``openai`` declares for itself.
-    "httpx2>=2.7.0,<3",
+    "httpx2>=2.12.0,<3",
 ]
 
 [project.urls]

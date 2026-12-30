@@ -2193,7 +2193,7 @@ def _guardrail_registries():
             description="plain",
             instructions="You are plain",
             tools=["echo"],
-            guardrails=["g_in", "g_out"],
+            guardrails=["g_out"],
         )
     )
 
@@ -2253,7 +2253,7 @@ class TestGuardrailCategoryWiring:
         assert run_config is not None
         assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
 
-    def test_build_run_config_none_without_tool_guardrails(self, guardrail_runner):
+    def test_build_run_config_none_for_an_output_guardrail_alone(self, guardrail_runner):
         agent_def = guardrail_runner._get_agent_definition("plain_agent")
         assert guardrail_runner._build_run_config(agent_def) is None
 
@@ -2271,7 +2271,9 @@ class TestGuardrailCategoryWiring:
         run_config = mock_run.call_args.kwargs["run_config"]
         assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
 
-    async def test_execute_basic_omits_run_config_without_tool_guardrails(self, guardrail_runner):
+    async def test_execute_basic_omits_run_config_for_an_output_guardrail_alone(
+        self, guardrail_runner
+    ):
         session = AgentSession(session_id="s1")
         result = Mock(final_output="ok", new_items=[], raw_responses=[])
 
@@ -2293,7 +2295,9 @@ class TestGuardrailCategoryWiring:
         run_config = mock_as_tool.call_args.kwargs["run_config"]
         assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
 
-    async def test_agent_as_tool_omits_run_config_without_tool_guardrails(self, guardrail_runner):
+    async def test_agent_as_tool_omits_run_config_for_an_output_guardrail_alone(
+        self, guardrail_runner
+    ):
         ctx = AgentContext(database_connector=Mock())
 
         with patch.object(Agent, "as_tool", return_value=Mock()) as mock_as_tool:
@@ -2315,7 +2319,7 @@ class TestGuardrailCategoryWiring:
         run_config = mock_run.call_args.kwargs["run_config"]
         assert run_config.tool_execution.pre_approval_tool_input_guardrails is True
 
-    async def test_run_agent_omits_run_config_without_tool_guardrails(self, guardrail_runner):
+    async def test_run_agent_omits_run_config_for_an_output_guardrail_alone(self, guardrail_runner):
         session = AgentSession(session_id="s1")
         result = Mock(final_output="ok", raw_responses=[], new_items=[])
 
