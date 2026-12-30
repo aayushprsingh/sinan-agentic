@@ -168,6 +168,16 @@ def make_model_response(
     return response
 
 
+def make_agent_double() -> Mock:
+    """An agent stub carrying the defaults of a real ``Agent`` that a run reads.
+
+    A bare ``Mock`` invents a truthy value for every attribute it was not given,
+    so a run would be prepared as if the agent had input guardrails and a
+    structured output type.
+    """
+    return Mock(tools=[], input_guardrails=[], output_type=None)
+
+
 def registered_input_guardrail(name: str) -> InputGuardrail[Any]:
     """An input guardrail whose only distinguishing identifier is its registration.
 
