@@ -1106,6 +1106,9 @@ When a tool returns an error, agents often retry with identical parameters, wast
 Add a `recovery_hint` to your tool registration. This static hint is shown to the agent whenever the tool errors - no need to handle each error case individually:
 
 ```python
+from agents import RunContextWrapper, function_tool
+from sinan_agentic_core import register_tool
+
 @register_tool(
     name="search_database",
     description="Search the database by query",
@@ -1115,7 +1118,7 @@ Add a `recovery_hint` to your tool registration. This static hint is shown to th
     recovery_hint="Requires a non-empty query. Use scope='local' for fast search, 'global' for external APIs.",
 )
 @function_tool
-async def search_database(ctx, query: str, scope: str = "local") -> str:
+async def search_database(ctx: RunContextWrapper, query: str, scope: str = "local") -> str:
     ...
 ```
 
