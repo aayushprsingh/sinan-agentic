@@ -76,6 +76,7 @@ from .run_errors import (
     streamed_failure_stage,
 )
 from .stream_preview import tool_output_preview
+from .streamed_run import end_streamed_run
 from .tool_call_events import tool_call_name, tool_call_stream_events
 from .tool_error_recovery import ToolErrorRecovery, build_tool_error_recovery
 from .turn_budget import TurnBudget
@@ -323,7 +324,8 @@ class BaseAgentRunner:
             context: Context object passed to agent instructions and tools
             session: AgentSession with conversation history
             streaming: Use Runner.run_streamed() with token-level events
-            on_event: Callback for streaming events (required when streaming=True)
+            on_event: Callback for streaming events (required when streaming=True).
+                An error it raises ends the run and reaches the caller.
             fallback_on_overflow: Catch max_turns/context overflow, fallback to
                 direct LLM call
             fallback_prompt_builder: Custom function(instructions, raw_items, agent_def)
@@ -767,9 +769,17 @@ class BaseAgentRunner:
         taken after an answer starts another one, so ``message_output`` can close
         several answers; ``answer`` and the returned value carry the last. The
         messages the run took and the answers they followed are added to the
-        session, whether or not the run then fails. When ``on_event`` raises or
-        this call is cancelled, a run that has a queue is cancelled too, and has
-        given the queue back by the time the error reaches the caller.
+        session, whether or not the run then fails.
+
+        The run does not outlive its reader, with or without a queue. When
+        ``on_event`` raises or this call is cancelled, the run is cancelled too,
+        and has ended by the time the error reaches the caller: the agent makes
+        no further model or tool call, an answer that no taken message followed
+        is not added to the session, and a queue is given back. An async tool
+        call in progress is cancelled. A synchronous one, or one that ignores
+        cancellation, finishes on its own and its result is dropped. An error
+        raised on the ``answer`` event comes too late to stop anything: the run
+        has ended and its answer is saved.
 
         A failed run raises, and delivers no event of its own. Which part of it
         raised is kept as ``self.last_failure_stage``, a ``RunFailureStage``, or
@@ -874,7 +884,9 @@ class BaseAgentRunner:
             self.last_failure_stage = streamed_failure_stage(result)
             raise
         finally:
-            if input_queue is not None:
+            if input_queue is None:
+                await end_streamed_run(result)
+            else:
                 await settle_live_input(result, session, agent)
 
         response = result.final_output
