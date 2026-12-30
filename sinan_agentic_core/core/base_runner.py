@@ -127,9 +127,10 @@ class BaseAgentRunner:
         # What the model said about its own thinking on the last run, one entry
         # per summary part. The streamed path delivers this as events while the
         # run is happening; the non-streaming paths hand back only
-        # ``final_output``, so this is where their reasoning survives. Rebuilt
-        # from scratch by every run, and empty unless the agent asked for a
-        # summary — a declared ``reasoning_summary`` or ``model_settings``.
+        # ``final_output``, so this is where their reasoning survives. Replaced
+        # with a new list when a run starts, so it never describes an earlier
+        # run and a list a caller kept stays whole. Empty unless the agent asked
+        # for a summary — a declared ``reasoning_summary`` or ``model_settings``.
         self.last_reasoning: list[str] = []
 
         # Which part of the last run raised, when that run was streamed and the
@@ -364,6 +365,7 @@ class BaseAgentRunner:
                 without ``streaming=True``.
         """
         self.last_usage = None
+        self.last_reasoning = []
         self.last_failure_stage = None
         if input_queue is not None and not streaming:
             raise ValueError("'input_queue' requires streaming=True")
@@ -928,6 +930,7 @@ class BaseAgentRunner:
             (token usage dict).
         """
         self.last_usage = None
+        self.last_reasoning = []
         self.last_failure_stage = None
         agent_def = self._get_agent_definition(agent_name)
         agent = await self.create_agent(
