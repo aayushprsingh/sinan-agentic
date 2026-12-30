@@ -36,7 +36,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Final, Literal
 
-from agents import Agent, RunConfig, ToolExecutionConfig
+from agents import Agent, RunConfig, RunInputQueue, ToolExecutionConfig
 from agents.extensions import ToolOutputTrimmer
 from agents.run_config import CallModelData, CallModelInputFilter, ModelInputData
 
@@ -57,6 +57,7 @@ INPUT_GUARDRAIL_INPUT_FORMAT: Final[Literal["input_items"]] = "input_items"
 def build_run_config(
     agent: Agent,
     capabilities: Sequence[Capability] = (),
+    input_queue: RunInputQueue | None = None,
 ) -> RunConfig | None:
     """Build the SDK run config *agent* needs, or None when defaults apply.
 
@@ -77,6 +78,8 @@ def build_run_config(
         capabilities: The run's capabilities, already cloned and reset by
             whoever owns the run. Left empty — as the chat service leaves it,
             having no capabilities to run — nothing is steered.
+        input_queue: Where the run takes messages sent while it is working. One
+            queue serves one active run.
 
     Returns:
         Configured RunConfig, or None when no setting differs from the default.
@@ -92,6 +95,9 @@ def build_run_config(
     model_input_filter = build_model_input_filter(_declared_tool_output_trim(agent), capabilities)
     if model_input_filter is not None:
         config_kwargs["call_model_input_filter"] = model_input_filter
+
+    if input_queue is not None:
+        config_kwargs["input_queue"] = input_queue
 
     if not config_kwargs:
         return None

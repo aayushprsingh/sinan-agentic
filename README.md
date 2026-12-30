@@ -155,6 +155,45 @@ a `reasoning` list beside the response, and `chat_with_hooks()` yields one
 `reasoning` event just before the answer. `BaseAgentRunner.last_reasoning`
 holds them after a non-streamed run.
 
+### Adding to or correcting a running chat
+
+A user who sees an answer going the wrong way does not have to wait for its end. Pass a `RunInputQueue` to `chat_streamed()` or `BaseAgentRunner.execute(streaming=True)`, keep a reference to it, and send the user's messages through it while the turn runs:
+
+```python
+from agents import RunInputQueue
+
+queue = RunInputQueue()   # one queue per running turn
+
+async for event in chat_streamed("Weather in Paris?", "weather_assistant", session, input_queue=queue):
+    ...
+
+# Meanwhile, from the request handler that receives the user's next message:
+queue.add_input("And tomorrow?")    # waits for the next model call
+queue.steer("Sorry, I meant Rome")  # also interrupts the model call in progress
+```
+
+`steer()` interrupts only when the SDK can safely repeat the call. With a hosted tool attached, for example, the message waits its turn like one from `add_input()`. An interrupted call still counts toward the turn limit and may be billed.
+
+Two things change in the stream:
+
+- **Text can be withdrawn.** An interrupted response has already sent some of its text. An `output_discarded` event follows, and the replacement starts after it. Remove the text the event names, and any reasoning received since the last `reasoning` event.
+- **One turn can hold several answers.** A message taken after an answer gets an answer of its own. Each one is closed by its `message_output` event, while `answer` comes once, at the end, and carries only the last.
+
+```python
+shown = ""
+async for event in chat_streamed("Weather in Paris?", "weather_assistant", session, input_queue=queue):
+    if event["event"] == "text_delta":
+        shown += event["data"]["delta"]
+    elif event["event"] == "output_discarded":
+        shown = shown.removesuffix(event["data"]["text"])
+    elif event["event"] == "message_output":
+        shown += "\n\n"
+```
+
+The session records the messages the run took and the answers they followed, in order, even when the run then fails. Withdrawn text is never recorded. A message the run did not take, because it came too late, the turn limit was reached or an input guardrail rejected it, stays in the queue. Once the stream has ended, `queue.take_pending_input()` returns those messages, for example to start the next turn with them. A rejected message ends the turn with an `error` event, and the answer given just before it is then not recorded.
+
+The queue belongs to the run: an agent handed off to takes from it, and a sub-agent called as a tool does not. `chat()` and `chat_with_hooks()` take no queue, and `execute()` without `streaming=True` refuses one with a `ValueError`. If you drive `Runner` yourself, `build_run_config(agent, input_queue=queue)` adds it to the agent's other run settings.
+
 ### Reporting a failed run
 
 None of the three raises on a failed run — the failure comes back as data. Alongside the rendered message, each reports the *kind* of failure, classified by exception type through `classify_run_error()` (see [Structured error handling](#structured-error-handling)). `AgentOrchestrator.run_workflow()` reports it the same way.
@@ -1718,6 +1757,7 @@ sinan_agentic_core/
 │   │   └── steering.py           # Delivers instruction fragments at the tail of the model input
 │   ├── code_interpreter.py       # code interpreter outputs: the include request and their stream events
 │   ├── errors.py                 # structured_tool_error for agent-as-tool failures
+│   ├── live_input.py             # user messages to a running chat: withdrawn text, conversation history
 │   ├── output_recovery.py        # invalid_final_output handler (salvages structured output)
 │   ├── run_config.py             # build_run_config() — run-level SDK settings for a built agent
 │   ├── tool_call_events.py       # tool_call stream events shared by both streaming paths

@@ -2458,7 +2458,9 @@ class TestInvalidOutputRecoveryWiring:
             return
             yield
 
-        stream = Mock(final_output="ok", raw_responses=[], stream_events=stream_events)
+        stream = Mock(
+            final_output="ok", raw_responses=[], new_items=[], stream_events=stream_events
+        )
 
         with patch(
             "sinan_agentic_core.core.base_runner.Runner.run_streamed", return_value=stream

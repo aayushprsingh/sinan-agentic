@@ -39,6 +39,9 @@ which openai-agents populates uniformly from 0.19.2 on.
 beside ``error_kind``. A timeout raised by a guardrail and one raised by the
 model are the same exception, and only a streamed run records which it was.
 
+``chat_streamed()`` accepts an ``input_queue`` as well, through which the user
+adds to or corrects a turn that is still running.
+
 Each function accepts either ``agent_name`` (resolved via the registry)
 or a pre-built ``agent`` instance.  Use the latter when you need
 features that ``create_agent_from_registry`` does not support, such as
@@ -63,10 +66,11 @@ import logging
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from agents import Agent, ItemHelpers, Runner, RunResultStreaming
+from agents import Agent, ItemHelpers, RunInputQueue, Runner, RunResultStreaming
 from openai.types.responses import ResponseTextDeltaEvent
 
 from ..core.code_interpreter import request_code_interpreter_outputs
+from ..core.live_input import PartialOutput, live_input_messages
 from ..core.model_settings import (
     ReasoningEffort,
     Verbosity,
@@ -364,6 +368,7 @@ async def chat_streamed(
     prompt_cache_key: str | None = None,
     effort: ReasoningEffort | None = None,
     verbosity: Verbosity | None = None,
+    input_queue: RunInputQueue | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Chat with token-level streaming via ``Runner.run_streamed()``.
 
@@ -385,11 +390,17 @@ async def chat_streamed(
         effort: Reasoning effort for this turn, replacing the agent's own. Its
             other settings stay as declared.
         verbosity: Answer length for this turn, on the same terms as *effort*.
+        input_queue: Where the user's messages reach this turn while it is
+            running. ``add_input()`` queues one for the next model call;
+            ``steer()`` also interrupts the call in progress when that is safe.
+            One queue serves one active run. It follows the run: an agent handed
+            off to takes from it, a sub-agent called as a tool does not.
 
     Yields:
         Event dicts::
 
             {"event": "text_delta",      "data": {"delta": "..."}}
+            {"event": "output_discarded", "data": {"text": "..."}}
             {"event": "reasoning_part_added", "data": {"index": 0}}
             {"event": "reasoning_delta", "data": {"delta": "...", "index": 0}}
             {"event": "reasoning_part_done",  "data": {"index": 0, "text": "..."}}
@@ -410,6 +421,16 @@ async def chat_streamed(
         which part of the run raised — ``model``, ``input_guardrail`` or
         ``output_guardrail`` — and is left out when the error came from anywhere
         else, such as a tool, the session or an answer the run could not use.
+
+        ``output_discarded`` says that a message sent through *input_queue*
+        interrupted a response partway. ``text`` is what that response had
+        streamed: remove it, along with any reasoning since the last
+        ``reasoning`` event, because neither will be confirmed. A message taken
+        after an answer starts another one, so ``message_output`` can close
+        several answers in one turn; ``answer`` comes once and carries the last.
+        The messages the run took and the answers they followed are added to
+        *session*, whether or not the run then fails. A message it never took
+        stays in the queue, for ``input_queue.take_pending_input()``.
 
         The ``answer`` payload owns its ``tools_called`` list: it is copied out
         of the accumulator this run appends to rather than aliased to it, so the
@@ -454,7 +475,7 @@ async def chat_streamed(
         if context is not None:
             run_kwargs["context"] = context
 
-        run_config = build_run_config(resolved)
+        run_config = build_run_config(resolved, input_queue=input_queue)
         if run_config is not None:
             run_kwargs["run_config"] = run_config
 
@@ -464,47 +485,54 @@ async def chat_streamed(
 
         result = Runner.run_streamed(**run_kwargs)
 
+        partial_output = PartialOutput()
         tools_called: list[str] = []
 
-        async for event in result.stream_events():
-            # Token-level text deltas, and the model's own account of its thinking
-            if event.type == "raw_response_event":
-                if isinstance(event.data, ResponseTextDeltaEvent):
-                    yield {"event": "text_delta", "data": {"delta": event.data.delta}}
-                else:
-                    reasoning = reasoning_stream_event(event.data)
-                    if reasoning:
-                        yield reasoning
+        try:
+            async for event in result.stream_events():
+                # Token-level text deltas, and the model's own account of its thinking
+                if event.type == "raw_response_event":
+                    discarded = partial_output.observe(event.data)
+                    if discarded:
+                        yield discarded
+                    if isinstance(event.data, ResponseTextDeltaEvent):
+                        yield {"event": "text_delta", "data": {"delta": event.data.delta}}
+                    else:
+                        reasoning = reasoning_stream_event(event.data)
+                        if reasoning:
+                            yield reasoning
 
-            # Higher-level run-item events
-            elif event.type == "run_item_stream_event":
-                item = event.item
+                # Higher-level run-item events
+                elif event.type == "run_item_stream_event":
+                    item = event.item
 
-                if item.type == "tool_call_item":
-                    tools_called.append(tool_call_name(item))
-                    for tool_event in tool_call_stream_events(item):
-                        yield tool_event
-                elif item.type == "tool_call_output_item":
+                    if item.type == "tool_call_item":
+                        tools_called.append(tool_call_name(item))
+                        for tool_event in tool_call_stream_events(item):
+                            yield tool_event
+                    elif item.type == "tool_call_output_item":
+                        yield {
+                            "event": "tool_output",
+                            "data": {"output": tool_output_preview(item.output)},
+                        }
+                    elif item.type == "message_output_item":
+                        yield {
+                            "event": "message_output",
+                            "data": {"text": ItemHelpers.text_message_output(item)},
+                        }
+                    elif item.type == "reasoning_item":
+                        summary = reasoning_summary_texts(item)
+                        if summary:
+                            yield reasoning_event(summary)
+
+                # Agent handoff
+                elif event.type == "agent_updated_stream_event":
                     yield {
-                        "event": "tool_output",
-                        "data": {"output": tool_output_preview(item.output)},
+                        "event": "agent_updated",
+                        "data": {"agent": event.new_agent.name},
                     }
-                elif item.type == "message_output_item":
-                    yield {
-                        "event": "message_output",
-                        "data": {"text": ItemHelpers.text_message_output(item)},
-                    }
-                elif item.type == "reasoning_item":
-                    summary = reasoning_summary_texts(item)
-                    if summary:
-                        yield reasoning_event(summary)
-
-            # Agent handoff
-            elif event.type == "agent_updated_stream_event":
-                yield {
-                    "event": "agent_updated",
-                    "data": {"agent": event.new_agent.name},
-                }
+        finally:
+            await session.add_items(live_input_messages(result))
 
         # Final answer
         response = result.final_output

@@ -63,6 +63,7 @@ def _streamed_result(output: object) -> Mock:
     result.final_output = "answer"
     result.raw_responses = []
     result.stream_events = stream_events
+    result.new_items = []
     return result
 
 

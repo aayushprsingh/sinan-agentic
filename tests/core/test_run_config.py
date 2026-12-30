@@ -11,6 +11,7 @@ from agents import (
     Agent,
     GuardrailFunctionOutput,
     RunContextWrapper,
+    RunInputQueue,
     ToolGuardrailFunctionOutput,
     WebSearchTool,
     function_tool,
@@ -120,6 +121,14 @@ class TestBuildRunConfig:
 
     def test_agent_without_tools_gets_no_run_config(self):
         assert build_run_config(Agent(name="a")) is None
+
+    def test_a_queue_reaches_an_agent_that_needs_nothing_else(self):
+        queue = RunInputQueue()
+
+        run_config = build_run_config(Agent(name="a"), input_queue=queue)
+
+        assert run_config is not None
+        assert run_config.input_queue is queue
 
     def test_hosted_tools_do_not_enable_pre_approval(self):
         agent = Agent(name="a", tools=[WebSearchTool()])
