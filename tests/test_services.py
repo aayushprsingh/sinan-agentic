@@ -396,8 +396,8 @@ class _Extraction(BaseModel):
 
 
 def _agent_double():
-    """An agent stub carrying the ``tools`` and ``output_type`` defaults of a real ``Agent``."""
-    return Mock(tools=[], output_type=None)
+    """An agent stub carrying the defaults of a real ``Agent`` that a run reads."""
+    return Mock(tools=[], input_guardrails=[], output_type=None)
 
 
 def _structured_agent():

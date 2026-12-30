@@ -22,7 +22,8 @@ class GuardrailCategory(str, Enum):
     """The SDK slot a guardrail is wired into.
 
     - ``INPUT`` -> ``Agent(input_guardrails=...)``: validates the run input
-      before the agent starts.
+      before the agent starts. The guardrail receives a list of messages, on a
+      direct run and on a sub-agent called as a tool alike.
     - ``OUTPUT`` -> ``Agent(output_guardrails=...)``: validates the final output
       after the agent finishes.
     - ``TOOL_INPUT`` -> ``FunctionTool(tool_input_guardrails=...)``: validates a

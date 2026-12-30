@@ -483,7 +483,7 @@ A guardrail's `category` decides where it is wired into the SDK. Register the gu
 
 | Category | SDK slot | Runs |
 |----------|----------|------|
-| `input` | `Agent(input_guardrails=...)` | Before the agent starts, on the run input |
+| `input` | `Agent(input_guardrails=...)` | Before the agent starts, on the run input as a list of messages |
 | `output` | `Agent(output_guardrails=...)` | After the agent finishes, on the final output |
 | `tool_input` | `FunctionTool(tool_input_guardrails=...)` | Before a tool executes, on the tool call arguments |
 
@@ -497,7 +497,9 @@ agent = create_agent_from_registry("my_agent")
 result = await Runner.run(agent, "Hello!", run_config=build_run_config(agent))
 ```
 
-The same call also carries a declared [tool-output trim policy](#tool-output-trimming), the other run-level setting an agent cannot ride in on. It returns `None` when the agent needs neither, which `Runner.run()` accepts as "use the defaults".
+The same call carries the two other run-level settings an agent cannot ride in on: the format its input guardrails receive, described next, and a declared [tool-output trim policy](#tool-output-trimming). It returns `None` when the agent needs none of the three, which `Runner.run()` accepts as "use the defaults".
+
+Through `BaseAgentRunner`, the chat functions or `build_run_config()`, an `input` guardrail receives a list of messages, whether the agent runs directly or is called as a tool by another agent. A sub-agent called with the text `"Hello!"` hands its guardrails `[{"role": "user", "content": "Hello!"}]`, and a run with a session or a history hands over the earlier messages too, with the newest last. Read the text out of the messages: a check written for a plain string, such as `"BLOCK" in agent_input`, compares the word with whole messages and never matches.
 
 ```python
 from agents import (
@@ -515,9 +517,10 @@ from sinan_agentic_core import GuardrailCategory, register_guardrail
 )
 @input_guardrail
 async def block_empty_query(ctx, agent, agent_input):
+    newest = agent_input[-1]
     return GuardrailFunctionOutput(
         output_info=None,
-        tripwire_triggered=not str(agent_input).strip(),
+        tripwire_triggered=not str(newest["content"]).strip(),
     )
 
 @register_guardrail(
@@ -963,7 +966,7 @@ A registered agent named in another agent's `tools` is wrapped with `as_tool()` 
 1. Pass `as_tool_parameters` to `agent.as_tool(parameters=...)` when defined
 2. Pass `structured_tool_error` as `failure_error_function` for all agent-as-tool calls
 3. Cap the call at `as_tool_max_turns`, or at `as_tool_turn_budget.absolute_max` when a budget is declared
-4. Run the sub-agent on its own run config, so its tool-input guardrails and `tool_output_trim` apply inside the call
+4. Run the sub-agent on its own run config when it declares input guardrails, tool-input guardrails or `tool_output_trim`, so they apply inside the call. That config replaces the parent run's rather than adding to it: if you drive `Runner` with a `RunConfig` of your own, a setting such as its `model_provider` does not reach that sub-agent
 
 The runner also runs a declared `as_tool_turn_budget` — the sub-agent's own hooks and steering (see [Turn budget for sub-agents](#turn-budget-for-sub-agents-agent-as-tool)). The budget is a per-run capability, so an agent built by `create_agent_from_registry()` keeps only its hard ceiling.
 
