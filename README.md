@@ -155,6 +155,11 @@ a `reasoning` list beside the response, and `chat_with_hooks()` yields one
 `reasoning` event just before the answer. `BaseAgentRunner.last_reasoning`
 holds them after a non-streamed run.
 
+`last_reasoning` is emptied when a run starts, so it never describes an earlier
+one. It stays empty when the run fails before it has an answer, when the answer
+comes from the overflow rescue, whose call returns no summary, and after
+`run_agent()`, which does not record any.
+
 ### Adding to or correcting a running chat
 
 A user who sees an answer going the wrong way does not have to wait for its end. Pass a `RunInputQueue` to `chat_streamed()` or `BaseAgentRunner.execute(streaming=True)`, keep a reference to it, and send the user's messages through it while the turn runs:
@@ -282,6 +287,8 @@ async for event in chat_streamed("Hello", "my_agent", session):
     if event["event"] == "answer":
         print(f"Tokens used: {event['data']['usage']['total_tokens']}")
 ```
+
+`runner.last_usage` is emptied when a run starts, so it never describes an earlier one. It is `None` after a failed run, whatever that run had already spent, after a rescue whose provider reported no usage, and after `run_agent()`, which only returns its record. An error raised once the record is written leaves this run's own usage there: a rescue answer that does not match the output type, or an `on_event` callback that fails on the `answer` event.
 
 `cached_tokens` is the count the provider served from its prompt cache, summed over the run's calls. A zero therefore means the cache was genuinely cold, not that the number went uncounted — which is what makes it usable as evidence when tuning a prompt for cache hits.
 

@@ -30,11 +30,12 @@ from sinan_agentic_core.core.capabilities.steering import STEERING_ITEM_ROLE
 from sinan_agentic_core.core.model_retry import ModelRetryConfig
 from sinan_agentic_core.core.tool_error_recovery import ToolErrorRecovery
 from sinan_agentic_core.core.turn_budget import TurnBudget
+from sinan_agentic_core.core.usage import completion_usage_record
 from sinan_agentic_core.registry.agent_registry import AgentDefinition, AgentRegistry
 from sinan_agentic_core.registry.guardrail_registry import GuardrailRegistry
 from sinan_agentic_core.registry.tool_registry import ToolDefinition, ToolRegistry
 from sinan_agentic_core.session.agent_session import AgentSession
-from tests.conftest import scripted_run
+from tests.conftest import make_completion_usage, scripted_run
 
 WEATHER_CALL_ID = "call-weather"
 FAILING_CALL_ID = "call-failing"
@@ -52,6 +53,33 @@ def _steering_text(call) -> str:
     if trailing.get("role") != STEERING_ITEM_ROLE:
         return ""
     return str(trailing["content"])
+
+
+async def _rescued_run(runner, context, session):
+    """Overflow a real run into a rescue call whose provider reports no usage."""
+    completion = Mock(usage=None)
+    completion.choices = [Mock()]
+    completion.choices[0].message.content = "Rescued answer"
+
+    client = AsyncMock()
+    client.chat.completions.create = AsyncMock(return_value=completion)
+    client.with_options = Mock(return_value=client)
+
+    with (
+        scripted_run(
+            runner,
+            [function_call("weather", {"city": "Paris"}, call_id=WEATHER_CALL_ID)],
+        ),
+        patch("sinan_agentic_core.core.base_runner.resolve_openai_client", return_value=client),
+    ):
+        return await runner.execute(
+            "assistant",
+            context,
+            session,
+            fallback_on_overflow=True,
+            max_turns=1,
+            input_text="weather?",
+        )
 
 
 class Extraction(BaseModel):
@@ -510,31 +538,7 @@ class TestFallbackBranchOnARealRun:
         self, runner, context, session
     ):
         """The overflow the branch rescues comes from the SDK, not from a mock."""
-        completion = Mock(usage=None)
-        completion.choices = [Mock()]
-        completion.choices[0].message.content = "Rescued answer"
-
-        client = AsyncMock()
-        client.chat.completions.create = AsyncMock(return_value=completion)
-        client.with_options = Mock(return_value=client)
-
-        with (
-            scripted_run(
-                runner,
-                [function_call("weather", {"city": "Paris"}, call_id=WEATHER_CALL_ID)],
-            ),
-            patch("sinan_agentic_core.core.base_runner.resolve_openai_client", return_value=client),
-        ):
-            result = await runner.execute(
-                "assistant",
-                context,
-                session,
-                fallback_on_overflow=True,
-                max_turns=1,
-                input_text="weather?",
-            )
-
-        assert result == "Rescued answer"
+        assert await _rescued_run(runner, context, session) == "Rescued answer"
 
 
 # ------------------------------------------------------------------ #
@@ -551,3 +555,90 @@ class TestRunAgentRunsForReal:
 
         assert result["output"] == "Answered."
         assert result["usage"]["requests"] == 1
+
+
+# ------------------------------------------------------------------ #
+# The runner's records between runs
+# ------------------------------------------------------------------ #
+
+
+class TestARunStartsWithNoRecordOfTheLastOne:
+    """One runner drives many runs, and an application reads its records after each.
+
+    Usage left over from the run before would be counted twice, and reasoning
+    left over would be shown against another question.
+    """
+
+    EARLIER_REASONING = ["weighing the earlier question"]
+
+    @pytest.fixture
+    def used_runner(self, runner):
+        """A runner still holding the records of an earlier run."""
+        runner.last_usage = completion_usage_record(make_completion_usage())
+        runner.last_reasoning = list(self.EARLIER_REASONING)
+        return runner
+
+    @staticmethod
+    def _assert_no_records(runner):
+        assert runner.last_usage is None
+        assert runner.last_reasoning == []
+
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            pytest.param({}, id="basic"),
+            pytest.param({"fallback_on_overflow": True}, id="fallback"),
+            pytest.param({"streaming": True}, id="streaming"),
+        ],
+    )
+    async def test_a_failed_run_leaves_no_records(self, used_runner, context, session, mode):
+        with scripted_run(used_runner, TimeoutError("model timed out")):
+            with pytest.raises(TimeoutError):
+                await used_runner.execute(
+                    "assistant", context, session, input_text="weather?", **mode
+                )
+
+        self._assert_no_records(used_runner)
+
+    async def test_a_run_that_never_reaches_the_model_leaves_no_records(
+        self, used_runner, context, session
+    ):
+        with pytest.raises(ValueError, match="not found in registry"):
+            await used_runner.execute("missing", context, session)
+
+        self._assert_no_records(used_runner)
+
+    async def test_a_rescue_whose_provider_reports_no_usage_leaves_no_records(
+        self, used_runner, context, session
+    ):
+        await _rescued_run(used_runner, context, session)
+
+        self._assert_no_records(used_runner)
+
+    async def test_run_agent_leaves_no_records_when_it_succeeds(
+        self, used_runner, context, session
+    ):
+        """It hands its usage to the caller, so the runner holds no record of the run."""
+        with scripted_run(used_runner, [assistant_message("Answered.")]):
+            await used_runner.run_agent("assistant", session, context, "hello")
+
+        self._assert_no_records(used_runner)
+
+    async def test_run_agent_leaves_no_records_when_it_fails(self, used_runner, context, session):
+        with pytest.raises(ValueError, match="not found in registry"):
+            await used_runner.run_agent("missing", session, context)
+
+        self._assert_no_records(used_runner)
+
+    async def test_reasoning_a_caller_kept_survives_the_next_run(
+        self, used_runner, context, session
+    ):
+        """The next run starts a new list, so it never empties one already handed out."""
+        kept = used_runner.last_reasoning
+
+        with scripted_run(used_runner, TimeoutError("model timed out")):
+            with pytest.raises(TimeoutError):
+                await used_runner.execute("assistant", context, session, input_text="weather?")
+
+        assert kept == self.EARLIER_REASONING
+        assert used_runner.last_reasoning is not kept
