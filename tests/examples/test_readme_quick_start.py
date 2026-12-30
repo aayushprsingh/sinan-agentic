@@ -1,16 +1,14 @@
 """The README's first example, a tool and the agent that calls it, works when copied."""
 
 import pytest
-from agents import Agent, FunctionTool, Runner
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents import Agent, FunctionTool
 
 from sinan_agentic_core import create_agent_from_registry
-from tests.examples.conftest import REPO_ROOT, isolate_registries
+from tests.examples.conftest import REPO_ROOT, isolate_registries, run_tool_call
 
 SECTION_HEADING = "### 1. Register a tool and an agent\n"
 AGENT_NAME = "weather_assistant"
 TOOL_NAME = "get_weather"
-FINAL_TEXT = "It is sunny in Paris."
 
 
 def _quick_start_example() -> str:
@@ -39,18 +37,4 @@ def test_the_model_is_asked_for_the_city_only(agent: Agent) -> None:
 
 
 async def test_the_agent_gets_the_weather_back(agent: Agent) -> None:
-    model = ScriptedModel(
-        [
-            [function_call(TOOL_NAME, {"city": "Paris"}, call_id="call-weather")],
-            [assistant_message(FINAL_TEXT)],
-        ]
-    )
-    agent.model = model
-
-    result = await Runner.run(agent, "What's the weather in Paris?")
-
-    assert result.final_output == FINAL_TEXT
-    # The second model call carries what the tool returned.
-    tool_result = model.last_call.input[-1]
-    assert tool_result["type"] == "function_call_output"
-    assert "sunny" in tool_result["output"]
+    assert "sunny" in await run_tool_call(agent, TOOL_NAME, {"city": "Paris"})

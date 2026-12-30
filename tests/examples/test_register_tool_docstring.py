@@ -1,15 +1,13 @@
 """The examples an editor shows for ``register_tool`` work when copied."""
 
 import pytest
-from agents import Agent, FunctionTool, Runner
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents import Agent, FunctionTool
 
 from sinan_agentic_core.registry.tool_registry import get_tool_registry, register_tool
 from tests.conftest import docstring_example
-from tests.examples.conftest import isolate_registries
+from tests.examples.conftest import isolate_registries, run_tool_call
 
 TOOL_NAME = "search"
-FINAL_TEXT = "Two results match."
 
 # The line of prose that introduces each example.
 LEAD_INS = [
@@ -36,19 +34,8 @@ def test_the_model_is_asked_for_the_query_only(tool: FunctionTool) -> None:
 
 
 async def test_the_tool_runs_on_the_query_alone(tool: FunctionTool) -> None:
-    model = ScriptedModel(
-        [
-            [function_call(TOOL_NAME, {"query": "Paris"}, call_id="call-search")],
-            [assistant_message(FINAL_TEXT)],
-        ]
-    )
-    agent = Agent(name="searcher", model=model, tools=[tool])
+    agent = Agent(name="searcher", tools=[tool])
 
-    result = await Runner.run(agent, "What do we hold on Paris?")
-
-    assert result.final_output == FINAL_TEXT
-    # The second model call carries what the tool returned. The example's body is
-    # ``...``, so a call that reached it returns None, and a failed one an error text.
-    tool_result = model.last_call.input[-1]
-    assert tool_result["type"] == "function_call_output"
-    assert tool_result["output"] == str(None)
+    # The example's body is ``...``, so a call that reached it returns None, and a
+    # failed one an error text.
+    assert await run_tool_call(agent, TOOL_NAME, {"query": "Paris"}) == str(None)
