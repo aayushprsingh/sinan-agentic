@@ -37,6 +37,7 @@ from sinan_agentic_core.session.agent_session import AgentSession
 from tests.conftest import (
     collection_field_names,
     edit_every_level,
+    make_agent_double,
     make_context_overflow_error,
     make_input_tripwire_error,
     registered_input_guardrail,
@@ -395,11 +396,6 @@ class _Extraction(BaseModel):
     answer: str
 
 
-def _agent_double():
-    """An agent stub carrying the defaults of a real ``Agent`` that a run reads."""
-    return Mock(tools=[], input_guardrails=[], output_type=None)
-
-
 def _structured_agent():
     """A real agent whose declared output type needs schema validation."""
     return Agent(name="extractor", output_type=_Extraction)
@@ -538,7 +534,7 @@ class TestChat:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=mock_result)
 
@@ -570,7 +566,7 @@ class TestChat:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=error)
 
@@ -597,7 +593,7 @@ class TestChat:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=mock_result)
 
@@ -627,7 +623,7 @@ class TestChat:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=_run_result())
 
@@ -680,7 +676,7 @@ class TestChat:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=_run_result())
 
@@ -738,7 +734,7 @@ class TestChatWithHooks:
             return mock_result
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=run_with_hooks)
 
@@ -774,7 +770,7 @@ class TestChatWithHooks:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=mock_result)
 
@@ -806,7 +802,7 @@ class TestChatWithHooks:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=_run_result())
 
@@ -852,7 +848,7 @@ class TestChatWithHooks:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=_run_result())
 
@@ -896,7 +892,7 @@ class TestChatWithHooks:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=error)
 
@@ -935,7 +931,7 @@ class TestChatWithHooksAnswerOwnsItsToolList:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=run_with_hooks)
 
@@ -1050,7 +1046,7 @@ class TestChatStreamed:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = mock_result
                 with patch.object(chat_mod, "ItemHelpers") as mock_helpers:
@@ -1098,7 +1094,7 @@ class TestChatStreamed:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = mock_result
 
@@ -1130,7 +1126,7 @@ class TestChatStreamed:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = _streamed_result()
 
@@ -1174,7 +1170,7 @@ class TestChatStreamed:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = _streamed_result()
 
@@ -1216,7 +1212,7 @@ class TestChatStreamed:
         session = AgentSession(session_id="test")
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.side_effect = error
 
@@ -1264,7 +1260,7 @@ class TestChatReasoning:
         chat_mod = self._get_chat_module()
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=result)
                 return await chat_mod.chat(
@@ -1296,7 +1292,7 @@ class TestChatWithHooksReasoning:
         chat_mod = self._get_chat_module()
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(return_value=result)
                 return [
@@ -1374,7 +1370,7 @@ class TestChatStreamedReasoning:
         mock_result.stream_events = stream_events
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = mock_result
                 return [
@@ -1485,7 +1481,7 @@ class TestChatStreamedAnswerOwnsItsToolList:
         payload, accumulator = None, None
 
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.return_value = result
 
@@ -1556,7 +1552,7 @@ class TestGuardrailTripwireReachesEveryChatFunction:
     async def _chat_failure(self):
         chat_mod = self._get_chat_module()
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=self._tripwire())
                 result = await chat_mod.chat(
@@ -1567,7 +1563,7 @@ class TestGuardrailTripwireReachesEveryChatFunction:
     async def _hooks_failure(self):
         chat_mod = self._get_chat_module()
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run = AsyncMock(side_effect=self._tripwire())
                 events = [
@@ -1581,7 +1577,7 @@ class TestGuardrailTripwireReachesEveryChatFunction:
     async def _streamed_failure(self):
         chat_mod = self._get_chat_module()
         with patch.object(chat_mod, "create_agent_from_registry") as mock_factory:
-            mock_factory.return_value = _agent_double()
+            mock_factory.return_value = make_agent_double()
             with patch.object(chat_mod, "Runner") as mock_runner:
                 mock_runner.run_streamed.side_effect = self._tripwire()
                 events = [
