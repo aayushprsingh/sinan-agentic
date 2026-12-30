@@ -87,7 +87,7 @@ from ..core.reasoning import (
 from ..core.run_config import build_run_config
 from ..core.run_errors import run_error_payload, streamed_failure_stage
 from ..core.stream_preview import tool_output_preview
-from ..core.streamed_run import end_streamed_run
+from ..core.streamed_run import end_run_task, end_streamed_run
 from ..core.tool_call_events import tool_call_name, tool_call_stream_events
 from ..core.usage import aggregate_usage
 from ..registry.agent_factory import create_agent_from_registry
@@ -240,7 +240,7 @@ async def chat_with_hooks(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Chat with real-time tool-call notifications via ``RunHooks``.
 
-    Uses ``Runner.run()`` internally — the agent runs to completion, but
+    Uses ``Runner.run()`` internally — the answer comes whole, at the end, but
     ``StreamingRunHooks`` pushes events to an ``asyncio.Queue`` so you can
     stream progress to the client while it executes.
 
@@ -274,6 +274,13 @@ async def chat_with_hooks(
         guardrail tripwire adds a ``guardrail`` entry naming the check that
         rejected the run.
 
+        The run does not outlive its reader. Closing this generator early, or
+        cancelling the task waiting on it, cancels the run and returns once it
+        has ended: the agent makes no further model or tool call, and its answer
+        is not added to *session*. An async tool call in progress is cancelled. A
+        synchronous one, or one that ignores cancellation, finishes on its own
+        and its result is dropped.
+
         The ``reasoning`` event carries what the model said about its own
         thinking, one entry per thought. Because this path runs the agent to
         completion rather than streaming its tokens, the whole summary arrives
@@ -289,7 +296,7 @@ async def chat_with_hooks(
     """
     if session is None:
         raise ValueError("'session' is required")
-    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     hooks = StreamingRunHooks(queue, tool_friendly_names)
 
     try:
@@ -322,22 +329,20 @@ async def chat_with_hooks(
             return await Runner.run(**run_kwargs)
 
         task = asyncio.create_task(_run())
+        # The hooks have queued every event by the time the run ends, so None comes last.
+        task.add_done_callback(lambda _: queue.put_nowait(None))
 
-        # Forward hook events as they arrive
-        while not task.done():
-            try:
-                event = await asyncio.wait_for(queue.get(), timeout=0.5)
+        try:
+            # Forward hook events as they arrive. Not through asyncio.wait_for(), which
+            # drops a cancellation that lands with an event on Python 3.10 and 3.11.
+            while (event := await queue.get()) is not None:
                 yield event
-            except asyncio.TimeoutError:
-                continue
 
-        # Drain any remaining events
-        while not queue.empty():
-            yield await queue.get()
+            yield {"event": "finalizing", "data": {"message": "Generating response..."}}
 
-        yield {"event": "finalizing", "data": {"message": "Generating response..."}}
-
-        result = await task
+            result = await task
+        finally:
+            await end_run_task(task)
         response = result.final_output
         await session.add_items([{"role": "assistant", "content": response}])
 
