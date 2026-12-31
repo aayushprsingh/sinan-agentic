@@ -19,11 +19,17 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from agents import (
+    Agent,
     MaxTurnsExceeded,
     ModelBehaviorError,
     function_tool,
 )
-from agents.testing import UnconsumedModelSteps, assistant_message, function_call
+from agents.testing import (
+    ScriptedModel,
+    UnconsumedModelSteps,
+    assistant_message,
+    function_call,
+)
 from pydantic import BaseModel
 
 from sinan_agentic_core.core.base_runner import BaseAgentRunner
@@ -36,6 +42,7 @@ from sinan_agentic_core.instructions import InstructionBuilder
 from sinan_agentic_core.registry.agent_registry import AgentDefinition, AgentRegistry
 from sinan_agentic_core.registry.guardrail_registry import GuardrailRegistry
 from sinan_agentic_core.registry.tool_registry import ToolDefinition, ToolRegistry
+from sinan_agentic_core.services import chat
 from sinan_agentic_core.session.agent_session import AgentSession
 from sinan_agentic_core.utils import get_turn_budget, set_turn_budget
 from tests.conftest import make_completion_usage, scripted_run
@@ -712,6 +719,18 @@ class TestARunShowsNoBudgetButItsOwn:
             )
         return model.calls[0].system_instructions
 
+    @staticmethod
+    async def _chat_instructions(**kwargs):
+        """Answer one chat turn with a budget-aware agent, and return what it was told."""
+        model = ScriptedModel([[assistant_message("Chat answer.")]])
+        agent = Agent(name="chatty", instructions=BudgetAwareBuilder.callable(), model=model)
+
+        result = await chat("hi", agent=agent, session=AgentSession("chat"), **kwargs)
+
+        assert result["success"], result
+        assert result["response"] == "Chat answer."
+        return model.calls[0].system_instructions
+
     @pytest.mark.parametrize("mode", EXECUTE_MODES)
     async def test_execute_shows_no_earlier_budget(self, runner, used_context, session, mode):
         with scripted_run(runner, [assistant_message("Answered.")]) as model:
@@ -727,6 +746,10 @@ class TestARunShowsNoBudgetButItsOwn:
             await runner.run_agent("aware_assistant", session, used_context, "again")
 
         assert model.calls[0].system_instructions == PERSONA
+        assert get_turn_budget(used_context) is None
+
+    async def test_chat_shows_no_earlier_budget(self, used_context):
+        assert await self._chat_instructions(context=used_context) == PERSONA
         assert get_turn_budget(used_context) is None
 
     async def test_execute_of_an_unknown_agent_clears_the_earlier_budget(
@@ -745,6 +768,14 @@ class TestARunShowsNoBudgetButItsOwn:
 
         assert get_turn_budget(used_context) is None
 
+    async def test_chat_with_an_unknown_agent_clears_the_earlier_budget(
+        self, used_context, session
+    ):
+        result = await chat("hi", agent_name="missing", session=session, context=used_context)
+
+        assert not result["success"]
+        assert get_turn_budget(used_context) is None
+
     @pytest.mark.parametrize("bare_context", [None, {}], ids=["none", "dict"])
     async def test_a_context_that_accepts_no_attribute_still_runs(
         self, runner, session, bare_context
@@ -752,6 +783,7 @@ class TestARunShowsNoBudgetButItsOwn:
         with scripted_run(runner, [assistant_message("One.")], [assistant_message("Two.")]):
             await runner.execute("aware_assistant", bare_context, session, input_text="hi")
             await runner.run_agent("aware_assistant", session, bare_context, "hi")
+        assert await self._chat_instructions(context=bare_context) == PERSONA
 
     async def test_overlapping_nested_runs_leave_the_outer_budget_alone(
         self, runner, context, session
@@ -784,6 +816,29 @@ class TestARunShowsNoBudgetButItsOwn:
         assert "7 turns" in told[1]
         assert after[0] is budget
         assert (budget.extensions_used, nested_budget.extensions_used) == (1, 0)
+        assert get_turn_budget(context) is budget
+
+    async def test_a_nested_chat_leaves_the_outer_budget_alone(self, runner, context, session):
+        budget = TurnBudget(default_turns=5)
+        told: list[str] = []
+        after: list[TurnBudget | None] = []
+
+        async def delegate():
+            told.append(await self._chat_instructions(context=context))
+            after.append(get_turn_budget(context))
+
+        self._give_tool(runner, delegate)
+        with scripted_run(
+            runner,
+            [function_call("delegate", {}, call_id="call-delegate")],
+            [function_call("request_extension", {"reason": "more"}, call_id="call-extend")],
+            [assistant_message("Done.")],
+        ):
+            await runner.execute("assistant", context, session, input_text="go", turn_budget=budget)
+
+        assert told == [PERSONA]
+        assert after[0] is budget
+        assert budget.extensions_used == 1
         assert get_turn_budget(context) is budget
 
     async def test_a_nested_budget_does_not_reach_an_outer_run_without_one(

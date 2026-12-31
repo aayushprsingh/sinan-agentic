@@ -5,9 +5,9 @@ instruction builders and the ``request_extension`` tool can locate it without
 knowing the storage detail. Every write and read goes through this module, so
 where a budget is stored is known here and nowhere else.
 
-A budget belongs to one run, while a context can serve several. The runner
-opens a :func:`turn_budget_scope` for each run it starts, and inside it these
-accessors answer for that run alone:
+A budget belongs to one run, while a context can serve several. The runner and
+``chat()`` open a :func:`turn_budget_scope` for each run they start, and inside
+it these accessors answer for that run alone:
 
 - A run following another on the same context starts with no budget.
 - A run started from a tool of another run neither shows that run's budget nor
@@ -83,10 +83,10 @@ def turn_budget_scope(context: Any) -> Iterator[None]:
 def set_turn_budget(context: Any, budget: TurnBudget) -> None:
     """Carry the active turn budget on the run context.
 
-    The value lasts until the next run starts on this context: ``execute()`` and
-    ``run_agent()`` both clear it, whoever set it. To give a run a budget, pass
-    ``execute(turn_budget=...)`` or declare it in ``AgentDefinition.capabilities``
-    rather than setting it here beforehand.
+    The value lasts until the next run starts on this context: ``execute()``,
+    ``run_agent()`` and ``chat()`` all clear it, whoever set it. To give a run a
+    budget, pass ``execute(turn_budget=...)`` or declare it in
+    ``AgentDefinition.capabilities`` rather than setting it here beforehand.
 
     Called during a run, it replaces that run's budget only.
     """
